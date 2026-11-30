@@ -410,50 +410,37 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
     if (!isTemporarySummon)
         m_charmInfo->LoadPetActionBar(petInfo->ActionBar);
 
-    // The pet is deliberately NOT added to the world here. It enters the world only at the end of the
-    // async load below, once auras, spells and passives are all applied: a pet the players can see is
-    // always fully dressed, and a load cancelled in flight leaves nothing but a never-visible object
-    // for the callback to dispose of.
+    // The pet enters the world now, before its async dressing arrives, as upstream does: core
+    // ownership and removal invariants assume a controlled pet is resolvable in the world, and
+    // deferring this until the callback introduced a controlled-but-not-in-world limbo state that
+    // broke GetPet()/RemovePet/stable bookkeeping whenever summons overlapped. The cost is cosmetic:
+    // the pet can be visible for a frame or two before its scaling auras arrive, which is accepted.
+    if (TransportBase* transport = owner->GetTransport())
+        transport->AddPassenger(this, transport->GetPositionOffsetTo(GetPosition()));
+
+    map->AddToMap(ToCreature());
 
     //set last used pet number (for use in BG's)
     if (owner->GetTypeId() == TYPEID_PLAYER && isControlled() && !isTemporarySummoned() && (getPetType() == SUMMON_PET || getPetType() == HUNTER_PET))
         owner->ToPlayer()->SetLastPetNumber(petInfo->PetNumber);
 
     owner->GetSession()->AddQueryHolderCallback(CharacterDatabase.DelayQueryHolder(std::make_shared<PetLoadQueryHolder>(ownerid, petInfo->PetNumber)))
-        .AfterComplete([this, owner, session = owner->GetSession(), map, isTemporarySummon, current, savedhealth, savedmana, lastSaveTime = petInfo->LastSaveTime, specializationId = petInfo->SpecializationId, petNumber = petInfo->PetNumber](SQLQueryHolderBase const& holder)
+        .AfterComplete([this, owner, session = owner->GetSession(), isTemporarySummon, current, savedhealth, savedmana, lastSaveTime = petInfo->LastSaveTime, specializationId = petInfo->SpecializationId, petNumber = petInfo->PetNumber](SQLQueryHolderBase const& holder)
     {
-        // The pet is not in the world yet; this pending load owns the object until it is either completed
-        // (AddToMap below) or disposed of here. Cancellation or invalidation therefore can never strand a
-        // visible half-loaded pet — there is only ever a never-visible object to delete.
-        // owner->GetPet() is NOT a usable validity check here: a not-in-world pet is not resolvable
-        // through the owner's object lookup (and it is empty while the owner is out of the world anyway).
-        bool ownerValid = session->GetPlayer() == owner;
-        // A newer load supersedes this one: SetMinion runs synchronously when a load starts, while this
-        // callback always runs after the db reply, so by then the guid already points at the newer pet.
-        // A superseded load must never enter the world — the owner can only ever have one visible pet,
-        // and a second one strands the first as an unlinked zombie that trips the Pet::Update assertion
-        // (live server crash, 26 Nov — bot hunter chain-teleports overlapping two resummon loads).
-        bool superseded = ownerValid && owner->GetPetGUID() != GetGUID();
-        if (!ownerValid || m_removed || owner->GetMap() != map || superseded)
+        // The pet entered the world synchronously, so ownership resolution applies normally: if it
+        // was removed, unlinked or superseded while dressing was in flight, the owner's pet lookup
+        // no longer resolves to this object. Removal owns disposal through the normal map removal
+        // machinery — there is nothing to clean up here, and the object may already be gone, so it
+        // must not be dereferenced unless the lookup proves the owner still holds it.
+        if (session->GetPlayer() != owner || owner->GetPet() != this)
         {
-            if (ownerValid)
-            {
-                char const* reason = superseded ? "superseded by a newer load" : m_removed ? "removed mid-load" : "owner changed map";
-                TC_LOG_DEBUG("entities.pet", "Pet load cancelled ({}): pet number {} owner {}", reason, petNumber, owner->GetName());
-            }
-            else
-                TC_LOG_DEBUG("entities.pet", "Pet load cancelled: owner session changed, pet number {} — object disposed", petNumber);
-
-            // The owner's pet guid was assigned synchronously when the load began, before the pet
-            // entered the world. Release it so the parked-pet retry can resummon — a dangling guid
-            // would block ResummonPetTemporaryUnSummonedIfAny until relog or manual summon. This is
-            // a no-op if a newer pet already claimed the slot or RemovePet already cleared it.
-            if (ownerValid)
-                owner->SetMinion(this, false);
-
-            delete this;
+            TC_LOG_DEBUG("entities.pet", "Pet load invalidated before dressing completed: pet number {}", petNumber);
             return;
         }
+
+        // passing previous checks ensure that 'this' is still valid
+        if (m_removed)
+            return;
 
         uint32 timediff = uint32(GameTime::GetGameTime() - lastSaveTime);
         _LoadAuras(holder.GetPreparedResult(PetLoadQueryHolder::AURAS), holder.GetPreparedResult(PetLoadQueryHolder::AURA_EFFECTS), timediff);
@@ -510,15 +497,6 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
         // a fast out-of-combat regen resource: the pet arrives combat-ready instead.
         if (GetPowerType() == POWER_FOCUS)
             SetFullPower(POWER_FOCUS);
-
-        // Dressing is complete: only now does the pet enter the world, fully loaded. Players never
-        // see a pet without its auras, spells and passives. If the owner is still on a ship or zeppelin,
-        // the create packet must carry that transport too (upstream's ship support, moved here because
-        // the async load deliberately adds the pet only at the end).
-        if (TransportBase* transport = owner->GetTransport())
-            transport->AddPassenger(this, transport->GetPositionOffsetTo(GetPosition()));
-
-        map->AddToMap(ToCreature());
 
         TC_LOG_DEBUG("entities.pet", "New Pet has {}", GetGUID().ToString());
 
