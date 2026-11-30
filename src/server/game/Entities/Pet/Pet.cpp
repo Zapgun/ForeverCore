@@ -478,6 +478,17 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
             }
         }
 
+        // pethp diagnostics: trace health/max through the arrival sequence
+        if (!isTemporarySummon)
+        {
+            int32 scalingAmt = -1;
+            if (Aura const* sc = GetAura(getPetType() == HUNTER_PET ? SPELL_FOREVER_HUNTER_PET_SCALING : SPELL_FOREVER_WARLOCK_PET_SCALING))
+                if (AuraEffect const* eff = sc->GetEffect(EFFECT_0))
+                    scalingAmt = eff->GetAmount();
+            TC_LOG_ERROR("entities.pet", "pethp: dressed pet {} entry {} cur {} max {} createMax {} scalingE0 {}",
+                GetGUID().ToString(), GetEntry(), GetHealth(), GetMaxHealth(), createMaxHealth, scalingAmt);
+        }
+
         // The scaling auras dressed above raise the pet's max health far beyond the unscaled base
         // creation filled it to. Carry current health up by the gained amount first — a fresh pet
         // thereby arrives actually full — then apply the saved-state restoration over it.
@@ -509,6 +520,10 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
         // a fast out-of-combat regen resource: the pet arrives combat-ready instead.
         if (GetPowerType() == POWER_FOCUS)
             SetFullPower(POWER_FOCUS);
+
+        if (!isTemporarySummon)
+            TC_LOG_ERROR("entities.pet", "pethp: restored pet {} entry {} cur {} max {} savedhealth {}",
+                GetGUID().ToString(), GetEntry(), GetHealth(), GetMaxHealth(), savedhealth);
 
         TC_LOG_DEBUG("entities.pet", "New Pet has {}", GetGUID().ToString());
 
