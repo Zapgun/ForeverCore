@@ -23880,13 +23880,19 @@ void Player::RemovePet(Pet* pet, PetSaveMode mode, bool returnreagent)
         return;
     }
 
+    // Snapshot health before anything in the removal can tear it down: CombatStop, area-trigger
+    // exits and the aura stripping inside the save path all potentially drop max health below
+    // current, and every such drop clamps current permanently. The snapshot is the pet's honest
+    // condition at dismissal and is what the save must preserve.
+    uint32 const healthAtRemoval = pet->GetHealth();
+
     pet->CombatStop();
 
     // exit areatriggers before saving to remove auras applied by them
     pet->ExitAllAreaTriggers();
 
     // only if current pet in slot
-    pet->SavePetToDB(mode);
+    pet->SavePetToDB(mode, healthAtRemoval);
 
     PetStable::PetInfo const* currentPet = m_petStable->GetCurrentPet();
     bool const stableRecordMatches = currentPet && currentPet->PetNumber == pet->GetCharmInfo()->GetPetNumber();
