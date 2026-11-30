@@ -489,30 +489,23 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
                 GetGUID().ToString(), GetEntry(), GetHealth(), GetMaxHealth(), createMaxHealth, scalingAmt);
         }
 
-        // The scaling auras dressed above raise the pet's max health far beyond the unscaled base
-        // creation filled it to. Carry current health up by the gained amount first — a fresh pet
-        // thereby arrives actually full — then apply the saved-state restoration over it.
-        if (uint32 maxNow = GetMaxHealth(); maxNow > createMaxHealth)
-            SetHealth(std::min<uint64>(GetHealth() + (maxNow - createMaxHealth), maxNow));
-
-        // Current health and mana are restored only now that dressing is complete: SetHealth/SetPower
-        // clamp to their maxima, which have reached their final owner-scaled values through the auras
-        // applied above. Restoring earlier (at load start) clamped both to the unscaled base maxima and
-        // silently discarded the rest — the pet entered the world looking injured, then visibly
-        // regenerated the difference on every login or teleport.
+        // Pets always arrive at full health. The saved-health round trip this replaces cannot be
+        // honest: max-health losses clamp current health permanently, so every dismissal strips
+        // the pet's max-health contributors (stamina buffs, then the scaling aura) and each strip
+        // ate current health before the save captured it — a pet put away full reliably came back
+        // most-of-a-bar short, and mid-play buff expiry eroded it further. Filling here, once the
+        // scaling auras have raised max health to its final owner-scaled value, sidesteps the whole
+        // corruption class. The theoretical cost — out-of-combat mount cycling topping off an
+        // injured pet — is no better than what Mend Pet or natural regen already provide.
+        SetFullHealth();
         if (getPetType() == SUMMON_PET && !current)
         {
-            // A freshly summoned demon is a new pet at full strength. Its health must be filled
-            // here, after the scaling auras have raised its max — creation filled it only to the
-            // unscaled base, leaving a re-cast demon visibly most-of-a-bar short.
-            SetFullHealth();
+            // A freshly summoned demon is a new pet at full strength.
             SetFullPower(POWER_MANA);
         }
-        else if (savedhealth || getPetType() != HUNTER_PET)
+        else if (!HasHappiness())
         {
-            SetHealth(savedhealth);
-            if (!HasHappiness())
-                SetPower(POWER_MANA, savedmana);
+            SetPower(POWER_MANA, savedmana);
         }
 
         // Focus is never persisted (the save slots carry health and mana/happiness only), so a
