@@ -3756,6 +3756,12 @@ void Spell::EffectDismissPet()
 
     Pet* pet = unitTarget->ToPet();
 
+    // Classic 1.60: manual dismissal costs 50 happiness on the classic 350-per-level scale
+    // (1/7 of a level here). Only the spell costs it: mounting, teleporting and walking out of
+    // range dismiss without penalty. Applied before the removal so the save captures the reduced value.
+    if (pet->HasHappiness())
+        pet->ModifyPower(POWER_HAPPINESS, -(Pet::HAPPINESS_MAX / 21));
+
     ExecuteLogEffectUnsummonObject(effectInfo->Effect, pet);
     pet->Remove(PET_SAVE_NOT_IN_SLOT);
 }
