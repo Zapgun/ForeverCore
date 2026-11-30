@@ -425,7 +425,7 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
         owner->ToPlayer()->SetLastPetNumber(petInfo->PetNumber);
 
     owner->GetSession()->AddQueryHolderCallback(CharacterDatabase.DelayQueryHolder(std::make_shared<PetLoadQueryHolder>(ownerid, petInfo->PetNumber)))
-        .AfterComplete([this, owner, session = owner->GetSession(), isTemporarySummon, current, savedhealth, savedmana, createMaxHealth = GetMaxHealth(), lastSaveTime = petInfo->LastSaveTime, specializationId = petInfo->SpecializationId, petNumber = petInfo->PetNumber](SQLQueryHolderBase const& holder)
+        .AfterComplete([this, owner, session = owner->GetSession(), isTemporarySummon, current, savedmana, lastSaveTime = petInfo->LastSaveTime, specializationId = petInfo->SpecializationId, petNumber = petInfo->PetNumber](SQLQueryHolderBase const& holder)
     {
         // The pet entered the world synchronously, so ownership resolution applies normally: if it
         // was removed, unlinked or superseded while dressing was in flight, the owner's pet lookup
@@ -478,17 +478,6 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
             }
         }
 
-        // pethp diagnostics: trace health/max through the arrival sequence
-        if (!isTemporarySummon)
-        {
-            int32 scalingAmt = -1;
-            if (Aura const* sc = GetAura(getPetType() == HUNTER_PET ? SPELL_FOREVER_HUNTER_PET_SCALING : SPELL_FOREVER_WARLOCK_PET_SCALING))
-                if (AuraEffect const* eff = sc->GetEffect(EFFECT_0))
-                    scalingAmt = eff->GetAmount();
-            TC_LOG_ERROR("entities.pet", "pethp: dressed pet {} entry {} cur {} max {} createMax {} scalingE0 {}",
-                GetGUID().ToString(), GetEntry(), GetHealth(), GetMaxHealth(), createMaxHealth, scalingAmt);
-        }
-
         // Pets always arrive at full health. The saved-health round trip this replaces cannot be
         // honest: max-health losses clamp current health permanently, so every dismissal strips
         // the pet's max-health contributors (stamina buffs, then the scaling aura) and each strip
@@ -513,10 +502,6 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
         // a fast out-of-combat regen resource: the pet arrives combat-ready instead.
         if (GetPowerType() == POWER_FOCUS)
             SetFullPower(POWER_FOCUS);
-
-        if (!isTemporarySummon)
-            TC_LOG_ERROR("entities.pet", "pethp: restored pet {} entry {} cur {} max {} savedhealth {}",
-                GetGUID().ToString(), GetEntry(), GetHealth(), GetMaxHealth(), savedhealth);
 
         TC_LOG_DEBUG("entities.pet", "New Pet has {}", GetGUID().ToString());
 

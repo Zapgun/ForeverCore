@@ -4141,9 +4141,6 @@ void AuraEffect::HandleAuraModIncreaseHealth(AuraApplication const* aurApp, uint
     Unit* target = aurApp->GetTarget();
 
     int32 const amt = apply ? GetAmountAsInt() : -GetAmountAsInt();
-    uint64 healthBefore = target->GetHealth();
-    uint64 maxBefore = target->GetMaxHealth();
-
     if (amt < 0)
         target->ModifyHealth(std::max<int32>(1 - target->GetHealth(), amt));
 
@@ -4151,10 +4148,6 @@ void AuraEffect::HandleAuraModIncreaseHealth(AuraApplication const* aurApp, uint
 
     if (amt > 0)
         target->ModifyHealth(amt);
-
-    if (target->IsPet())
-        TC_LOG_ERROR("entities.pet", "pethp: inchealth pet {} entry {} apply {} amt {} mode {:x} health {} -> {} max {} -> {}",
-            target->GetGUID().ToString(), target->GetEntry(), apply, amt, mode, healthBefore, target->GetHealth(), maxBefore, target->GetMaxHealth());
 }
 
 void AuraEffect::HandleAuraModIncreaseMaxHealth(AuraApplication const* aurApp, uint8 mode, bool apply) const

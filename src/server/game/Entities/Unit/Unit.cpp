@@ -10694,12 +10694,7 @@ void Unit::SetMaxHealth(uint64 val)
     }
 
     if (val < health)
-    {
-        if (IsPet() && health > 1)
-            TC_LOG_ERROR("entities.pet", "pethp: clamp pet {} entry {} cur {} -> newmax {} (old health {})",
-                GetGUID().ToString(), GetEntry(), GetHealth(), val, health);
         SetHealth(val);
-    }
 }
 
 int32 Unit::GetPower(Powers power) const
