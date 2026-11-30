@@ -6706,6 +6706,13 @@ Guardian* Unit::GetGuardianPet() const
             if (pet->HasUnitTypeMask(UNIT_MASK_GUARDIAN))
                 return (Guardian*)pet;
 
+        // An asynchronously loading pet is controlled before it enters the map object store. It is
+        // still owned and removable in that state; treating the guid as dangling here would clear it
+        // and desynchronize the load cancellation/stable bookkeeping.
+        for (Unit* controlled : m_Controlled)
+            if (controlled->GetGUID() == pet_guid && controlled->IsLoading() && controlled->HasUnitTypeMask(UNIT_MASK_GUARDIAN))
+                return static_cast<Guardian*>(controlled);
+
         TC_LOG_FATAL("entities.unit", "Unit::GetGuardianPet: Guardian {} not exist.", pet_guid.ToString());
         const_cast<Unit*>(this)->SetPetGUID(ObjectGuid::Empty);
     }
