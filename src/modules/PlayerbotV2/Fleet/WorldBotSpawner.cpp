@@ -2937,7 +2937,7 @@ void WorldBotSpawner::DriveGatherings(uint32 now_ms, std::vector<Anchor> const& 
                             text = Fill(ln.text, city.name, GatherZoneName(sp->GetZoneId()), names);
                         auto const normalize_line = [](std::string& line)
                         {
-                            if (!line.empty() && std::islower(unsigned char(line[0]))) line[0] = char(std::toupper(unsigned char(line[0])));
+                            if (!line.empty() && std::islower(static_cast<unsigned char>(line[0]))) line[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(line[0])));
                             if (!line.empty() && line.back() != '.' && line.back() != '!' && line.back() != '?') line += '.';
                         };
                         if (r.rp)
