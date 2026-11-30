@@ -2427,6 +2427,22 @@ std::string GatherZoneName(uint32 zone)
     return e ? std::string(e->AreaName[LOCALE_enUS]) : std::string();
 }
 
+// The countryside a capital's street talk means by "here": inside Stormwind the zone id is Stormwind itself, but travelers
+// coming through the gate talk about Elwynn. Gate gatherings already stand in the outer zone and pass through unchanged.
+uint32 GatherTalkZoneId(uint32 zone)
+{
+    switch (zone)
+    {
+        case 1519: return 12;    // Stormwind -> Elwynn Forest
+        case 1537: return 1;     // Ironforge -> Dun Morogh
+        case 1657: return 141;   // Darnassus -> Teldrassil
+        case 1637: return 14;    // Orgrimmar -> Durotar
+        case 1638: return 215;   // Thunder Bluff -> Mulgore
+        case 1497: return 85;    // Undercity -> Tirisfal Glades
+        default:   return zone;
+    }
+}
+
 // The zone's weather as a Gathering talk category (Gathering.h's kWeather*).
 uint8 GatherWeatherCat(WeatherState w)
 {
@@ -2649,6 +2665,7 @@ void WorldBotSpawner::DriveGatherings(uint32 now_ms, std::vector<Anchor> const& 
             auto const end_talk = [&]()
             {
                 r.script = -1; r.model = false; r.waiting = false; r.rp = false; r.chat.clear();
+                r.voiced = false; r.pending_plain.clear();
                 r.next_line_ms = now_ms + cfg.talk_gap_ms + urand(0, cfg.talk_gap_ms / 2u);
             };
             auto const emote = [&](Player* p, uint16 e)
@@ -2675,16 +2692,19 @@ void WorldBotSpawner::DriveGatherings(uint32 now_ms, std::vector<Anchor> const& 
                 }
                 else
                     pool = ScriptsFor(city.alliance, r.talkers.size(), IsStreet(r.ring));
+                // The memory of what was said lately is the city's, not the ring's: two rings in one city must not
+                // say the same exchange to a player who walks past both.
+                std::vector<uint32>& recent = gather_recent_[r.city];
                 std::vector<std::size_t> fresh;
                 for (std::size_t i : pool)
-                    if (std::find(r.recent.begin(), r.recent.end(), uint32(i)) == r.recent.end()) fresh.push_back(i);
-                if (fresh.empty()) { r.recent.clear(); fresh = pool; }
+                    if (std::find(recent.begin(), recent.end(), uint32(i)) == recent.end()) fresh.push_back(i);
+                if (fresh.empty()) { recent.clear(); fresh = pool; }
                 if (fresh.empty()) { end_talk(); return; }
                 r.script = int32(fresh[urand(0, uint32(fresh.size() - 1))]);
                 r.rp = cfg.rp_talk;
                 r.line = 0;
-                r.recent.push_back(uint32(r.script));
-                if (r.recent.size() > 8u) r.recent.erase(r.recent.begin());
+                recent.push_back(uint32(r.script));
+                if (recent.size() > 10u) recent.erase(recent.begin());
                 // A race-gated rp script speaks to a talker of that race as {1}: seat one there.
                 if (r.rp && r.talkers.size() > 1u)
                     if (uint8 const need = RpScripts()[std::size_t(r.script)].race)
@@ -2707,7 +2727,9 @@ void WorldBotSpawner::DriveGatherings(uint32 now_ms, std::vector<Anchor> const& 
                     for (Player* p : arrived) r.talkers.push_back(p->GetGUID().GetCounter());
                     for (std::size_t i = r.talkers.size(); i > 1; --i) std::swap(r.talkers[i - 1], r.talkers[urand(0, uint32(i - 1))]);
                     r.talkers.resize(std::min<std::size_t>(r.talkers.size(), urand(2, 3)));
-                    if (cfg.use_chat_model && BotChatModel::SayOn())
+                    bool const model_on = cfg.use_chat_model && BotChatModel::SayOn();
+                    bool const want_script = cfg.rp_talk && cfg.script_share && urand(0, 99) < cfg.script_share;
+                    if (model_on && !want_script)
                     {
                         r.model = true; r.waiting = false; r.chat.clear();
                         r.turns_left = 3u + urand(0, 3);
@@ -2717,7 +2739,13 @@ void WorldBotSpawner::DriveGatherings(uint32 now_ms, std::vector<Anchor> const& 
                         r.key = (uint64(0x6A7Bu) << 48) | (++gather_seq_ & 0xFFFFFFFFFFFFull);
                     }
                     else
+                    {
                         start_script();
+                        // The written exchange voiced through the model, line by line; plain lines when it can't keep up.
+                        r.voiced = model_on && cfg.rp_talk && r.script >= 0;
+                        if (r.voiced)
+                            r.key = (uint64(0x6A7Bu) << 48) | (++gather_seq_ & 0xFFFFFFFFFFFFull);
+                    }
                 }
             }
 
@@ -2787,10 +2815,11 @@ void WorldBotSpawner::DriveGatherings(uint32 now_ms, std::vector<Anchor> const& 
                             int const hour = GatherLocalHour();
                             char const* w = WeatherCatWord(GatherWeatherCat(sp->GetMap() ? sp->GetMap()->GetZoneWeather(sp->GetZoneId()) : WEATHER_STATE_FINE));
                             sys += std::string(" It is ") + GatherTimeWord(hour) + " and the weather is " + (*w ? w : "clear") + ".";
-                            sys += " Write only your own next line: one short line under 15 words, plain spoken words, in character - speak of the land,"
-                                   " the war, your people, the road; never the game, real life, or being a player or a bot. No emojis,"
-                                   " no actions in asterisks, no quotation marks, no name prefix. You may answer the others or tease them by name or race."
-                                   " Don't invent quests, items or places.";
+                            sys += " Write only your own next line: one short line under 15 words, plain spoken words, in character - talk like an adventurer"
+                                   " chatting with friends: greetings, questions, news from a hunt or dungeon, a beast someone saw, what you just did."
+                                   " Be conversational, not a storyteller or narrator; prefer concrete news over wise sayings or speeches. Never mention"
+                                   " the game, real life, or being a player or a bot. No emojis, no actions in asterisks, no quotation marks, no name prefix."
+                                   " You may answer the others or tease them by name or race. Don't invent quests, items or places.";
                         }
                         else
                         {
@@ -2812,9 +2841,11 @@ void WorldBotSpawner::DriveGatherings(uint32 now_ms, std::vector<Anchor> const& 
                                    " Never say you are a bot or a program. Don't invent quests, items or places.";
                         }
                         sys += " " + ::Playerbot::V2::World::VanillaLevelPlaces(uint8(sp->GetLevel()));
+                        if (cfg.rp_talk)
+                            sys += " You may repeat rumors about places or named creatures already in the topic or talk, even outside that list; only claim first-hand exploits suited to your level.";
                         if (!Services::Config().chat_model().extra_prompt.empty())
                             sys += " " + Services::Config().chat_model().extra_prompt;
-                        if (BotChatModel::AskSay(sp, sys, r.chat, r.key, cfg.model_per_minute))
+                        if (BotChatModel::AskSay(sp, sys, r.chat, r.key, cfg.model_per_minute, cfg.rp_talk))
                         {
                             r.waiting = true;
                             r.asked_ms = now_ms;
@@ -2823,6 +2854,7 @@ void WorldBotSpawner::DriveGatherings(uint32 now_ms, std::vector<Anchor> const& 
                         {
                             r.model = false;   // the model is busy or over its cap: this talk is a script instead
                             start_script();
+                            r.voiced = cfg.rp_talk && r.script >= 0;
                         }
                         else
                             end_talk();
@@ -2830,14 +2862,46 @@ void WorldBotSpawner::DriveGatherings(uint32 now_ms, std::vector<Anchor> const& 
                 }
             }
 
-            if (!r.model && r.script >= 0 && now_ms >= r.next_line_ms)
+            // A voiced script line came back, or its wait timed out (the written line is said plain then, its late copy skipped).
+            if (!r.model && r.voiced && r.script >= 0)
+            {
+                Script const& vsc = (r.rp ? RpScripts() : Scripts())[std::size_t(r.script)];
+                for (auto const& [name, line] : BotChatModel::TakeSaid(r.key))
+                {
+                    if (!r.waiting) continue;   // a late voiced copy of a line already said plain
+                    r.chat += name + ": " + line + "\n";
+                    if (Player* vp = r.pending_who < r.talkers.size() ? find(r.talkers[r.pending_who]) : nullptr)
+                        emote(vp, r.pending_emote);
+                    ++r.line;
+                    r.waiting = false;
+                    r.next_line_ms = now_ms + LinePause(line.size(), urand(0, 0xFFFF));
+                    if (r.line >= vsc.lines.size())
+                        end_talk();
+                }
+                if (r.waiting && getMSTimeDiff(r.asked_ms, now_ms) > 10000u)
+                {
+                    if (Player* vp = r.pending_who < r.talkers.size() ? find(r.talkers[r.pending_who]) : nullptr)
+                    {
+                        emote(vp, r.pending_emote);
+                        r.chat += vp->GetName() + std::string(": ") + r.pending_plain + "\n";
+                        GatherSay(vp->GetGUID().GetCounter(), std::move(r.pending_plain));
+                    }
+                    ++r.line;
+                    r.waiting = false;
+                    r.next_line_ms = now_ms + LinePause(60, urand(0, 0xFFFF));
+                    if (r.line >= vsc.lines.size())
+                        end_talk();
+                }
+            }
+
+            if (!r.model && r.script >= 0 && !r.waiting && now_ms >= r.next_line_ms)
             {
                 Script const& sc = (r.rp ? RpScripts() : Scripts())[std::size_t(r.script)];
                 if (r.line >= sc.lines.size())
                     end_talk();
                 else
                 {
-                    Line const& ln = sc.lines[r.line++];
+                    Line const& ln = sc.lines[r.line];
                     Player* sp = ln.who < r.talkers.size() ? find(r.talkers[ln.who]) : nullptr;
                     if (!sp)
                         end_talk();   // a talker left: the rest of the exchange would not make sense
@@ -2852,7 +2916,7 @@ void WorldBotSpawner::DriveGatherings(uint32 now_ms, std::vector<Anchor> const& 
                             // The rp placeholders: each talker's race and home, the speaker's own, the zone's weather, the other side.
                             FillCtx fctx;
                             fctx.city = city.name;
-                            fctx.zone = GatherZoneName(sp->GetZoneId());
+                            fctx.zone = GatherZoneName(GatherTalkZoneId(sp->GetZoneId()));
                             fctx.names = names;
                             for (uint64 const id : r.talkers)
                                 if (Player* o = find(id))
@@ -2871,11 +2935,42 @@ void WorldBotSpawner::DriveGatherings(uint32 now_ms, std::vector<Anchor> const& 
                         }
                         else
                             text = Fill(ln.text, city.name, GatherZoneName(sp->GetZoneId()), names);
-                        emote(sp, ln.emote);
-                        r.next_line_ms = now_ms + LinePause(text.size(), urand(0, 0xFFFF));
-                        GatherSay(sp->GetGUID().GetCounter(), std::move(text));
-                        if (r.line >= sc.lines.size())
-                            end_talk();
+                        auto const normalize_line = [](std::string& line)
+                        {
+                            if (!line.empty() && std::islower(unsigned char(line[0]))) line[0] = char(std::toupper(unsigned char(line[0])));
+                            if (!line.empty() && line.back() != '.' && line.back() != '!' && line.back() != '?') line += '.';
+                        };
+                        if (r.rp)
+                            normalize_line(text);
+                        bool voiced_asked = false;
+                        uint32 const vroll = urand(0, 99);
+                        if (r.voiced && vroll >= cfg.voice_verbatim)   // the mix: verbatim / voiced plain / voiced in character
+                        {
+                            // The written line said in this bot's own voice: the wit is the line's, the sound is the bot's.
+                            std::string sys = "You are " + sp->GetName() + ", a level " + std::to_string(sp->GetLevel()) + " ";
+                            if (char const* race = GatherRaceName(sp->GetRace()); *race) sys += std::string(race) + " ";
+                            sys += GatherClassName(sp->GetClass());
+                            sys += std::string(" of the ") + (city.alliance ? "Alliance" : "Horde")
+                                + ", a citizen of Azeroth, talking in /say with the others.";
+                            bool const flavor = vroll >= cfg.voice_verbatim + cfg.voice_normal;
+                            if (BotChatModel::AskSay(sp, sys, r.chat, r.key, cfg.model_per_minute, cfg.rp_talk, text, flavor))
+                            {
+                                voiced_asked = true;
+                                r.waiting = true; r.asked_ms = now_ms;
+                                r.pending_plain = text; r.pending_who = uint32(ln.who); r.pending_emote = ln.emote;
+                            }
+                        }
+                        if (!voiced_asked)
+                        {
+                            if (!r.rp)
+                                normalize_line(text);
+                            emote(sp, ln.emote);
+                            r.next_line_ms = now_ms + LinePause(text.size(), urand(0, 0xFFFF));
+                            GatherSay(sp->GetGUID().GetCounter(), std::move(text));
+                            ++r.line;
+                            if (r.line >= sc.lines.size())
+                                end_talk();
+                        }
                     }
                 }
             }

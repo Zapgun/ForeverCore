@@ -973,6 +973,9 @@ void Player::Update(uint32 p_time)
     Unit::Update(p_time);
     SetCanDelayTeleport(false);
 
+    // a camp rest that waited for a chair's seat move to land starts now, after Unit::Update's movement interrupts
+    GetSession()->UpdatePendingCampfireRest();
+
     UpdateParkedPet(p_time);
     UpdateCombatNameplates(p_time);
 
@@ -993,7 +996,10 @@ void Player::Update(uint32 p_time)
     // A moment with no fight and no victim puts the weapons away, as a player's client does.
     if (GetSession()->IsBot())
     {
-        if (GetSheath() == SHEATH_STATE_UNARMED || IsInCombat() || GetVictim() || !IsAlive())
+        // A fight cancels a show's hold on the sheath — post-combat resheath then works as before.
+        if (IsInCombat() || GetVictim())
+            m_botSheathHold = false;
+        if (m_botSheathHold || GetSheath() == SHEATH_STATE_UNARMED || IsInCombat() || GetVictim() || !IsAlive())
             m_botSheathIdleMs = 0;
         else if ((m_botSheathIdleMs += p_time) >= 3000)
         {
@@ -1421,7 +1427,14 @@ bool Player::TeleportTo(TeleportLocation const& teleportLocation, TeleportToOpti
             SendTeleportPacket(m_teleport_dest);
 
         if (!IsBeingTeleportedNear()) // update position immediately if we will not be waiting for client ACK
-            UpdatePosition(m_teleport_dest.Location, true);
+        {
+            // Classic 1.60: a teleport onto a ship gives the place on its deck, not a world position (as HandleMoveTeleportAck reads it)
+            Position dest = m_teleport_dest.Location;
+            if (TransportBase* transport = GetTransport())
+                if (m_teleport_dest.TransportGuid && *m_teleport_dest.TransportGuid == transport->GetTransportGUID())
+                    dest = transport->GetPositionWithOffset(m_movementInfo.transport.pos);
+            UpdatePosition(dest, true);
+        }
     }
     else
     {
@@ -1893,8 +1906,14 @@ void Player::RegenerateHealth()
 
     addValue += m_healthFraction;
     int32 integerValue = int32(addValue);
+    // Under 1 health so far: carry it to the next tick, as RegeneratePower does. Dropping it meant a regen below 1 a tick never
+    // added up, and a low Spirit character got nothing back out of combat (a level 4 High Order Skyborne warrior, 18 Spirit:
+    // 0.08 a tick). Found by Everlake (buildthehomelab, GPL-3), written here from their description.
     if (!integerValue)
+    {
+        m_healthFraction = addValue;
         return;
+    }
 
     if (curValue + integerValue < maxValue)
     {
@@ -2187,27 +2206,31 @@ void Player::SetGMVisible(bool on)
 void Player::UpdateInvisibilityVisFlags()
 {
     // GM-invisible players get the invisibility spell's state visual so their own model renders
-    // the transparent look (like the invisibility potion) as a reminder the flag is on; a real
-    // invisibility aura does the same, so only clear it when neither applies.
-    static int32 gmVisualId = -1;
-    if (gmVisualId < 0)
+    // the transparent look (like the invisibility potion) as a reminder the flag is on.
+    // Only the GM flag drives it: StateSpellVisualID goes to every viewer, and quest/phase
+    // invisibility auras on normal players must not turn them translucent for everyone.
+    // Magic static: map threads can reach this at the same time.
+    static int32 const gmVisualId = []() -> int32
     {
-        gmVisualId = 0;
         for (uint32 spellId : { 11392u, 7870u, 66u, 3680u })   // Invisibility / Lesser Invisibility (potion + succubus + mage)
             if (SpellInfo const* si = sSpellMgr->GetSpellInfo(spellId, DIFFICULTY_NONE))
-                if (uint32 v = si->GetSpellVisual(this, this))
-                {
-                    gmVisualId = int32(v);
-                    break;
-                }
-    }
+                if (uint32 v = si->GetSpellVisual(nullptr, nullptr))
+                    return int32(v);
+        return 0;
+    }();
 
-    bool show = m_invisibility.GetFlags() != 0 || !isGMVisible();
+    bool show = !isGMVisible();
     int32 cur = *m_unitData->StateSpellVisualID;
     if (show && cur != gmVisualId && gmVisualId != 0)
+    {
         SetUpdateFieldValue(m_values.ModifyValue(&Player::m_unitData).ModifyValue(&UF::UnitData::StateSpellVisualID), gmVisualId);
+        TC_LOG_INFO("commands.gm", "[gm-visual] {} invisible: StateSpellVisualID {} -> {}", GetName(), cur, gmVisualId);
+    }
     else if (!show && cur == gmVisualId && gmVisualId != 0)  // only remove our own visual, quest/other state visuals are not ours to touch
+    {
         SetUpdateFieldValue(m_values.ModifyValue(&Player::m_unitData).ModifyValue(&UF::UnitData::StateSpellVisualID), 0);
+        TC_LOG_INFO("commands.gm", "[gm-visual] {} visible: StateSpellVisualID {} -> 0", GetName(), cur);
+    }
 }
 
 bool Player::IsGroupVisibleFor(Player const* p) const
@@ -7018,8 +7041,14 @@ void Player::CheckAreaExplore()
         return;
     }
 
-    uint32 offset = areaEntry->AreaBit / PLAYER_EXPLORED_ZONES_BITS;
-    uint64 val = UI64LIT(1) << (areaEntry->AreaBit % PLAYER_EXPLORED_ZONES_BITS);
+    // An area without an exploration bit (AreaBit -1, possible through a hotfix) cannot be discovered, as in IsExploredArea and
+    // .explore. A bit past the end only grows the explored-zones field (a dynamic field, see AddExploredZones); the stores'
+    // index asserts AreaBit / 64 < PLAYER_EXPLORED_ZONES_SIZE (240) at start-up, the newest Forever areas reach 13340 / 64 = 208
+    if (areaEntry->AreaBit < 0)
+        return;
+
+    uint32 offset = uint32(areaEntry->AreaBit) / PLAYER_EXPLORED_ZONES_BITS;
+    uint64 val = UI64LIT(1) << (uint32(areaEntry->AreaBit) % PLAYER_EXPLORED_ZONES_BITS);
 
     if (offset >= m_activePlayerData->BitVectors->Values[PLAYER_DATA_FLAG_EXPLORED_ZONES_INDEX].Values.size()
         || !(m_activePlayerData->BitVectors->Values[PLAYER_DATA_FLAG_EXPLORED_ZONES_INDEX].Values[offset] & val))
@@ -9185,6 +9214,10 @@ void Player::CastAllObtainSpells()
         if (Item* item = GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
             ApplyItemObtainSpells(item, true);
 
+    for (uint8 slot = KEYRING_SLOT_START; slot < KEYRING_SLOT_END; ++slot)
+        if (Item* item = GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            ApplyItemObtainSpells(item, true);
+
     for (uint8 i = INVENTORY_SLOT_BAG_START; i < REAGENT_BAG_SLOT_END; ++i)
     {
         Bag* bag = GetBagByPos(i);
@@ -10069,9 +10102,33 @@ Loot* Player::GetLootByWorldObjectGUID(ObjectGuid const& lootWorldObjectGuid) co
 {
     auto itr = std::find_if(m_AELootView.begin(), m_AELootView.end(), [&lootWorldObjectGuid](std::pair<ObjectGuid const, Loot*> const& lootView)
     {
-        return lootView.second->GetOwnerGUID() == lootWorldObjectGuid;
+        return Loot::IsLive(lootView.second, lootView.first) && lootView.second->GetOwnerGUID() == lootWorldObjectGuid;
     });
     return itr != m_AELootView.end() ? itr->second : nullptr;
+}
+
+void Player::PruneDeadLootViews()
+{
+    bool pruned = false;
+    for (auto itr = m_AELootView.begin(); itr != m_AELootView.end();)
+    {
+        if (Loot::IsLive(itr->second, itr->first))
+        {
+            ++itr;
+            continue;
+        }
+
+        TC_LOG_ERROR("loot", "Player::PruneDeadLootViews: {} ({}) still had loot {} open after it was freed; dropped it",
+            GetName(), GetGUID().ToString(), itr->first.ToString());
+        itr = m_AELootView.erase(itr);
+        pruned = true;
+    }
+
+    if (pruned && m_AELootView.empty())
+    {
+        SetLootGUID(ObjectGuid::Empty);
+        RemoveUnitFlag(UNIT_FLAG_LOOTING);
+    }
 }
 
 LootRoll* Player::GetLootRoll(ObjectGuid const& lootObjectGuid, uint8 lootListId)
@@ -10846,7 +10903,20 @@ bool Player::IsInventoryPos(uint8 bag, uint8 slot)
         return true;
     if (bag == INVENTORY_SLOT_BAG_0 && (slot >= CHILD_EQUIPMENT_SLOT_START && slot < CHILD_EQUIPMENT_SLOT_END))
         return true;
+    if (IsKeyRingPos(bag, slot))
+        return true;
     return false;
+}
+
+bool Player::IsKeyRingPos(uint8 bag, uint8 slot)
+{
+    return bag == INVENTORY_SLOT_BAG_0 && (slot >= KEYRING_SLOT_START && slot < KEYRING_SLOT_END);
+}
+
+// what the client lets into its key ring: items of the Keys bag family (keys, not lockpicks or key-like quest items without it)
+bool Player::CanGoInKeyRing(ItemTemplate const* proto)
+{
+    return proto && (proto->GetBagFamily() & BAG_FAMILY_MASK_KEYS) != 0;
 }
 
 bool Player::IsEquipmentPos(uint8 bag, uint8 slot)
@@ -10930,6 +11000,10 @@ bool Player::IsValidPos(uint8 bag, uint8 slot, bool explicit_pos) const
 
         // bank bag slots
         if (slot >= BANK_SLOT_BAG_START && slot < BANK_SLOT_BAG_END)
+            return true;
+
+        // key ring slots
+        if (slot >= KEYRING_SLOT_START && slot < KEYRING_SLOT_END)
             return true;
 
         return false;
@@ -11235,8 +11309,13 @@ InventoryResult Player::CanStoreItem_InSpecificSlot(uint8 bag, uint8 slot, ItemP
             // prevent cheating
             if ((slot >= BUYBACK_SLOT_START && slot < BUYBACK_SLOT_END) || slot >= PLAYER_SLOT_END)
                 return EQUIP_ERR_WRONG_BAG_TYPE;
+            if (slot >= ACCOUNT_BANK_SLOT_BAG_END && slot < KEYRING_SLOT_START)
+                return EQUIP_ERR_WRONG_BAG_TYPE;
             if (slot < INVENTORY_SLOT_ITEM_END && slot >= INVENTORY_SLOT_ITEM_START + GetInventorySlotCount())
                 return EQUIP_ERR_NO_SLOT_AVAILABLE;
+            // the key ring takes keys only
+            if (IsKeyRingPos(bag, slot) && !CanGoInKeyRing(pProto))
+                return EQUIP_ERR_WRONG_BAG_TYPE;
         }
         else
         {
@@ -11498,6 +11577,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec &des
 
     // not specific slot or have space for partly store only in specific slot
     uint8 inventorySlotEnd = INVENTORY_SLOT_ITEM_START + GetInventorySlotCount();
+    bool keyRing = CanGoInKeyRing(pProto);
 
     // in specific bag
     if (bag != NULL_BAG)
@@ -11507,6 +11587,13 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec &des
         {
             if (bag == INVENTORY_SLOT_BAG_0)               // inventory
             {
+                if (keyRing)
+                {
+                    res = CanStoreItem_InInventorySlots(KEYRING_SLOT_START, KEYRING_SLOT_END, dest, pProto, count, true, pItem, bag, slot);
+                    if (Optional<InventoryResult> res2 = tryHandleInvStoreResult(res))
+                        return *res2;
+                }
+
                 res = CanStoreItem_InInventorySlots(CHILD_EQUIPMENT_SLOT_START, CHILD_EQUIPMENT_SLOT_END, dest, pProto, count, true, pItem, bag, slot);
                 if (Optional<InventoryResult> res2 = tryHandleInvStoreResult(res))
                     return *res2;
@@ -11530,6 +11617,14 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec &des
         // search free slot in bag for place to
         if (bag == INVENTORY_SLOT_BAG_0)                     // inventory
         {
+            // search free slot - key ring case
+            if (keyRing)
+            {
+                res = CanStoreItem_InInventorySlots(KEYRING_SLOT_START, KEYRING_SLOT_END, dest, pProto, count, false, pItem, bag, slot);
+                if (Optional<InventoryResult> res2 = tryHandleInvStoreResult(res))
+                    return *res2;
+            }
+
             if (pItem && pItem->HasItemFlag(ITEM_FIELD_FLAG_CHILD))
             {
                 res = CanStoreItem_InInventorySlots(CHILD_EQUIPMENT_SLOT_START, CHILD_EQUIPMENT_SLOT_END, dest, pProto, count, false, pItem, bag, slot);
@@ -11557,6 +11652,13 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec &des
     // search stack for merge to
     if (pProto->GetMaxStackSize() != 1)
     {
+        if (keyRing)
+        {
+            res = CanStoreItem_InInventorySlots(KEYRING_SLOT_START, KEYRING_SLOT_END, dest, pProto, count, true, pItem, bag, slot);
+            if (Optional<InventoryResult> res2 = tryHandleInvStoreResult(res))
+                return *res2;
+        }
+
         res = CanStoreItem_InInventorySlots(CHILD_EQUIPMENT_SLOT_START, CHILD_EQUIPMENT_SLOT_END, dest, pProto, count, true, pItem, bag, slot);
         if (Optional<InventoryResult> res2 = tryHandleInvStoreResult(res))
             return *res2;
@@ -11592,6 +11694,14 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec &des
             if (Optional<InventoryResult> res2 = tryHandleBagStoreResult(res))
                 return *res2;
         }
+    }
+
+    // search free slot - key ring case (keys go on the key ring before any bag, like the client's own sorting)
+    if (keyRing)
+    {
+        res = CanStoreItem_InInventorySlots(KEYRING_SLOT_START, KEYRING_SLOT_END, dest, pProto, count, false, pItem, bag, slot);
+        if (Optional<InventoryResult> res2 = tryHandleInvStoreResult(res))
+            return *res2;
     }
 
     // search free slot - special bag case
@@ -11676,10 +11786,12 @@ InventoryResult Player::CanStoreItems(Item** items, int count, uint32* offending
 
     // counts
     uint32 inventoryCounts[INVENTORY_SLOT_ITEM_END - INVENTORY_SLOT_ITEM_START] = {};
+    uint32 keyRingCounts[KEYRING_SLOT_END - KEYRING_SLOT_START] = {};
     uint32 bagCounts[AsUnderlyingType(REAGENT_BAG_SLOT_END) - AsUnderlyingType(INVENTORY_SLOT_BAG_START)][MAX_BAG_SIZE] = {};
 
     // Item pointers
     Item* inventoryPointers[INVENTORY_SLOT_ITEM_END - INVENTORY_SLOT_ITEM_START] = {};
+    Item* keyRingPointers[KEYRING_SLOT_END - KEYRING_SLOT_START] = {};
     Item* bagPointers[AsUnderlyingType(REAGENT_BAG_SLOT_END) - AsUnderlyingType(INVENTORY_SLOT_BAG_START)][MAX_BAG_SIZE] = {};
 
     uint8 inventoryEnd = INVENTORY_SLOT_ITEM_START + GetInventorySlotCount();
@@ -11693,6 +11805,17 @@ InventoryResult Player::CanStoreItems(Item** items, int count, uint32* offending
         {
             inventoryCounts[i - INVENTORY_SLOT_ITEM_START] = item2->GetCount();
             inventoryPointers[i - INVENTORY_SLOT_ITEM_START] = item2;
+        }
+    }
+
+    // filling key ring
+    for (uint8 i = KEYRING_SLOT_START; i < KEYRING_SLOT_END; i++)
+    {
+        item2 = GetItemByPos(INVENTORY_SLOT_BAG_0, i);
+        if (item2 && !item2->IsInTrade())
+        {
+            keyRingCounts[i - KEYRING_SLOT_START] = item2->GetCount();
+            keyRingPointers[i - KEYRING_SLOT_START] = item2;
         }
     }
 
@@ -11743,10 +11866,29 @@ InventoryResult Player::CanStoreItems(Item** items, int count, uint32* offending
         if (res != EQUIP_ERR_OK)
             return res;
 
+        bool const keyRing = CanGoInKeyRing(pProto);
+
         // search stack for merge to
         if (pProto->GetMaxStackSize() != 1)
         {
             bool b_found = false;
+
+            for (int t = KEYRING_SLOT_START; keyRing && t < KEYRING_SLOT_END; ++t)
+            {
+                item2 = keyRingPointers[t - KEYRING_SLOT_START];
+                if (item2 && item2->CanBeMergedPartlyWith(pProto) == EQUIP_ERR_OK && keyRingCounts[t - KEYRING_SLOT_START] < pProto->GetMaxStackSize())
+                {
+                    keyRingCounts[t - KEYRING_SLOT_START] += remaining_count;
+                    remaining_count = keyRingCounts[t - KEYRING_SLOT_START] < pProto->GetMaxStackSize() ? 0 : keyRingCounts[t - KEYRING_SLOT_START] - pProto->GetMaxStackSize();
+
+                    b_found = remaining_count == 0;
+                    if (b_found)
+                        break;
+                }
+            }
+
+            if (b_found)
+                continue;
 
             for (int t = INVENTORY_SLOT_ITEM_START; t < inventoryEnd; ++t)
             {
@@ -11789,6 +11931,26 @@ InventoryResult Player::CanStoreItems(Item** items, int count, uint32* offending
                                 break;
                         }
                     }
+                }
+            }
+
+            if (b_found)
+                continue;
+        }
+
+        // key ring case
+        if (keyRing)
+        {
+            bool b_found = false;
+            for (int t = KEYRING_SLOT_START; t < KEYRING_SLOT_END; ++t)
+            {
+                if (keyRingCounts[t - KEYRING_SLOT_START] == 0)
+                {
+                    keyRingCounts[t - KEYRING_SLOT_START] = remaining_count;
+                    keyRingPointers[t - KEYRING_SLOT_START] = item;
+
+                    b_found = true;
+                    break;
                 }
             }
 
@@ -13367,31 +13529,35 @@ uint32 Player::DestroyItemCount(uint32 itemEntry, uint32 count, bool update, boo
         GetName(), GetGUID().ToString(), itemEntry, count);
     uint32 remcount = 0;
 
-    // in inventory
+    // in inventory: backpack, then key ring
     uint8 inventoryEnd = INVENTORY_SLOT_ITEM_START + GetInventorySlotCount();
-    for (uint8 i = INVENTORY_SLOT_ITEM_START; i < inventoryEnd; ++i)
+    std::array<std::pair<uint8, uint8>, 2> const inventoryRanges = { { { INVENTORY_SLOT_ITEM_START, inventoryEnd }, { KEYRING_SLOT_START, KEYRING_SLOT_END } } };
+    for (auto [rangeStart, rangeEnd] : inventoryRanges)
     {
-        if (Item* item = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
+        for (uint8 i = rangeStart; i < rangeEnd; ++i)
         {
-            if (item->GetEntry() == itemEntry && !item->IsInTrade())
+            if (Item* item = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
             {
-                if (item->GetCount() + remcount <= count)
+                if (item->GetEntry() == itemEntry && !item->IsInTrade())
                 {
-                    // all items in inventory can unequipped
-                    remcount += item->GetCount();
-                    DestroyItem(INVENTORY_SLOT_BAG_0, i, update);
+                    if (item->GetCount() + remcount <= count)
+                    {
+                        // all items in inventory can unequipped
+                        remcount += item->GetCount();
+                        DestroyItem(INVENTORY_SLOT_BAG_0, i, update);
 
-                    if (remcount >= count)
-                        return remcount;
-                }
-                else
-                {
-                    item->SetCount(item->GetCount() - count + remcount);
-                    ItemRemovedQuestCheck(item->GetEntry(), count - remcount);
-                    if (IsInWorld() && update)
-                        item->SendUpdateToPlayer(this);
-                    item->SetState(ITEM_CHANGED, this);
-                    return count;
+                        if (remcount >= count)
+                            return remcount;
+                    }
+                    else
+                    {
+                        item->SetCount(item->GetCount() - count + remcount);
+                        ItemRemovedQuestCheck(item->GetEntry(), count - remcount);
+                        if (IsInWorld() && update)
+                            item->SendUpdateToPlayer(this);
+                        item->SetState(ITEM_CHANGED, this);
+                        return count;
+                    }
                 }
             }
         }
@@ -13566,6 +13732,12 @@ void Player::DestroyZoneLimitedItem(bool update, uint32 new_zone)
     // in inventory
     uint8 inventoryEnd = INVENTORY_SLOT_ITEM_START + GetInventorySlotCount();
     for (uint8 i = INVENTORY_SLOT_ITEM_START; i < inventoryEnd; i++)
+        if (Item* pItem = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
+            if (pItem->IsLimitedToAnotherMapOrZone(GetMapId(), new_zone))
+                DestroyItem(INVENTORY_SLOT_BAG_0, i, update);
+
+    // in key ring
+    for (uint8 i = KEYRING_SLOT_START; i < KEYRING_SLOT_END; i++)
         if (Item* pItem = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
             if (pItem->IsLimitedToAnotherMapOrZone(GetMapId(), new_zone))
                 DestroyItem(INVENTORY_SLOT_BAG_0, i, update);
@@ -13995,95 +14167,28 @@ void Player::SwapItem(uint16 src, uint16 dst)
     // impossible merge/fill, do real swap
     InventoryResult msg = EQUIP_ERR_OK;
 
-    // Bag swap with items exchange: a bag in a bag position replaced by an empty bag from storage
-    // hands its contents over to the new bag. The transfer has to happen before the move checks
-    // below, because a non-empty bag validates only into a bag position - the old bag fits its
-    // storage destination only once it is empty. If the swap cannot be completed the items move back.
+    // A full equipped bag swapped with an empty bag from the inventory. The full bag's items move into the empty one
+    // (the "bag swap with item exchange" block below), so the full bag lands, empty, in the slot the empty bag held. The move checks
+    // below ran first and refused it as a non-empty bag ("You can only do that with empty bags"), so that block was never reached.
+    // That slot already holds a bag, so a bag may go there. exchangedItems is the local loot-release edge-case:
+    // the items handed over sit in neither bag-position scan below, so the swap must remember them.
     std::vector<std::pair<Item*, uint8>> exchangedItems;
-    Bag* emptyBag = nullptr;
-    Bag* fullBag = nullptr;
-    if (Bag* srcBag = pSrcItem->ToBag())
-    {
-        if (Bag* dstBag = pDstItem->ToBag())
+    Item* exchangeFullBag = nullptr;
+    if (Bag* srcAsBag = pSrcItem->ToBag())
+        if (Bag* dstAsBag = pDstItem->ToBag())
         {
-            if (srcBag->IsEmpty() && !IsBagPos(src) && !dstBag->IsEmpty())
-            {
-                emptyBag = srcBag;
-                fullBag  = dstBag;
-            }
-            else if (dstBag->IsEmpty() && !IsBagPos(dst) && !srcBag->IsEmpty())
-            {
-                emptyBag = dstBag;
-                fullBag  = srcBag;
-            }
+            if (srcAsBag->IsEmpty() && !IsBagPos(src) && !dstAsBag->IsEmpty())
+                exchangeFullBag = dstAsBag;
+            else if (dstAsBag->IsEmpty() && !IsBagPos(dst) && !srcAsBag->IsEmpty())
+                exchangeFullBag = srcAsBag;
         }
-    }
-
-    if (emptyBag && fullBag)
-    {
-        ItemTemplate const* emptyProto = emptyBag->GetTemplate();
-
-        uint32 count = 0;
-
-        for (uint32 i = 0; i < fullBag->GetBagSize(); ++i)
-        {
-            Item* bagItem = fullBag->GetItemByPos(i);
-            if (!bagItem)
-                continue;
-
-            ItemTemplate const* bagItemProto = bagItem->GetTemplate();
-            if (!bagItemProto || !ItemCanGoIntoBag(bagItemProto, emptyProto))
-            {
-                // one from items not go to empty target bag
-                SendEquipError(EQUIP_ERR_BAG_IN_BAG, pSrcItem, pDstItem);
-                return;
-            }
-
-            ++count;
-        }
-
-        if (count > emptyBag->GetBagSize())
-        {
-            // too small targeted bag
-            SendEquipError(EQUIP_ERR_CANT_SWAP, pSrcItem, pDstItem);
-            return;
-        }
-
-        // Items exchange, packed at the start of the new bag (official behavior - and slot indices
-        // mean little to the player anyway, since the combined-bag view reflows with the interface)
-        count = 0;                                      // will pos in new bag
-        for (uint32 i = 0; i < fullBag->GetBagSize(); ++i)
-        {
-            Item* bagItem = fullBag->GetItemByPos(i);
-            if (!bagItem)
-                continue;
-
-            fullBag->RemoveItem(i, true);
-            emptyBag->StoreItem(count, bagItem, true);
-            bagItem->SetState(ITEM_CHANGED, this);
-            exchangedItems.emplace_back(bagItem, i);
-
-            ++count;
-        }
-    }
-
-    auto rollbackItemsExchange = [&]()
-    {
-        for (std::pair<Item*, uint8> const& exchanged : exchangedItems)
-        {
-            uint8 newBagSlot = emptyBag->GetSlotByItemGUID(exchanged.first->GetGUID());
-            if (newBagSlot != NULL_SLOT)
-                emptyBag->RemoveItem(newBagSlot, true);
-            fullBag->StoreItem(exchanged.second, exchanged.first, true);
-            exchanged.first->SetState(ITEM_CHANGED, this);
-        }
-        exchangedItems.clear();
-    };
 
     // check src->dest move possibility
     ItemPosCountVec sDest;
     uint16 eDest = 0;
-    if (IsInventoryPos(dst))
+    if (exchangeFullBag == pSrcItem && IsInventoryPos(dst))
+        sDest.emplace_back(dst, 1);
+    else if (IsInventoryPos(dst))
         msg = CanStoreItem(dstbag, dstslot, sDest, pSrcItem, true);
     else if (IsBankPos(dst))
         msg = CanBankItem(dstbag, dstslot, sDest, pSrcItem, true);
@@ -14096,7 +14201,6 @@ void Player::SwapItem(uint16 src, uint16 dst)
 
     if (msg != EQUIP_ERR_OK)
     {
-        rollbackItemsExchange();
         SendEquipError(msg, pSrcItem, pDstItem);
         return;
     }
@@ -14104,7 +14208,9 @@ void Player::SwapItem(uint16 src, uint16 dst)
     // check dest->src move possibility
     ItemPosCountVec sDest2;
     uint16 eDest2 = 0;
-    if (IsInventoryPos(src))
+    if (exchangeFullBag == pDstItem && IsInventoryPos(src))
+        sDest2.emplace_back(src, 1);
+    else if (IsInventoryPos(src))
         msg = CanStoreItem(srcbag, srcslot, sDest2, pDstItem, true);
     else if (IsBankPos(src))
         msg = CanBankItem(srcbag, srcslot, sDest2, pDstItem, true);
@@ -14120,9 +14226,76 @@ void Player::SwapItem(uint16 src, uint16 dst)
 
     if (msg != EQUIP_ERR_OK)
     {
-        rollbackItemsExchange();
         SendEquipError(msg, pDstItem, pSrcItem);
         return;
+    }
+
+    // Check bag swap with item exchange (one from empty in not bag possition (equipped (not possible in fact) or store)
+    if (Bag* srcBag = pSrcItem->ToBag())
+    {
+        if (Bag* dstBag = pDstItem->ToBag())
+        {
+            Bag* emptyBag = nullptr;
+            Bag* fullBag = nullptr;
+            if (srcBag->IsEmpty() && !IsBagPos(src))
+            {
+                emptyBag = srcBag;
+                fullBag  = dstBag;
+            }
+            else if (dstBag->IsEmpty() && !IsBagPos(dst))
+            {
+                emptyBag = dstBag;
+                fullBag  = srcBag;
+            }
+
+            // bag swap (with items exchange) case
+            if (emptyBag && fullBag)
+            {
+                ItemTemplate const* emptyProto = emptyBag->GetTemplate();
+
+                uint32 count = 0;
+
+                for (uint32 i = 0; i < fullBag->GetBagSize(); ++i)
+                {
+                    Item* bagItem = fullBag->GetItemByPos(i);
+                    if (!bagItem)
+                        continue;
+
+                    ItemTemplate const* bagItemProto = bagItem->GetTemplate();
+                    if (!bagItemProto || !ItemCanGoIntoBag(bagItemProto, emptyProto))
+                    {
+                        // one from items not go to empty target bag
+                        SendEquipError(EQUIP_ERR_BAG_IN_BAG, pSrcItem, pDstItem);
+                        return;
+                    }
+
+                    ++count;
+                }
+
+                if (count > emptyBag->GetBagSize())
+                {
+                    // too small targeted bag
+                    SendEquipError(EQUIP_ERR_CANT_SWAP, pSrcItem, pDstItem);
+                    return;
+                }
+
+                // Items exchange, packed at the start of the new bag. Keep their old slots for the loot-release scan below.
+                count = 0;                                      // will pos in new bag
+                for (uint32 i = 0; i < fullBag->GetBagSize(); ++i)
+                {
+                    Item* bagItem = fullBag->GetItemByPos(i);
+                    if (!bagItem)
+                        continue;
+
+                    fullBag->RemoveItem(i, true);
+                    emptyBag->StoreItem(count, bagItem, true);
+                    bagItem->SetState(ITEM_CHANGED, this);
+                    exchangedItems.emplace_back(bagItem, i);
+
+                    ++count;
+                }
+            }
+        }
     }
 
     // now do moves, remove...
@@ -16119,13 +16292,15 @@ void Player::AddQuestAndCheckCompletion(Quest const* quest, Object* questGiver)
             sScriptMgr->OnQuestAccept(this, item, quest);
 
             // There are two cases where the source item is not destroyed when the quest is accepted:
-            // - It is required to finish the quest, and is an unique item
+            // - It is required to finish the quest (an item objective names it). Unique or not: taking it would leave the
+            //   quest impossible to finish. The Craftsman's Writs (WoW Forever) start their quest and are its first
+            //   objective ("This writ must be in your possession to complete the transaction"), and are not unique.
             // - It is the same item present in the source item field (item that would be given on quest accept)
             bool destroyItem = true;
 
             for (QuestObjective const& obj : quest->GetObjectives())
             {
-                if (obj.Type == QUEST_OBJECTIVE_ITEM && uint32(obj.ObjectID) == item->GetEntry() && item->GetTemplate()->GetMaxCount() > 0)
+                if (obj.Type == QUEST_OBJECTIVE_ITEM && uint32(obj.ObjectID) == item->GetEntry())
                 {
                     destroyItem = false;
                     break;
@@ -17831,6 +18006,18 @@ void Player::AdjustQuestObjectiveProgress(Quest const* quest)
             case QUEST_OBJECTIVE_CRITERIA_TREE:
                 if (m_questObjectiveCriteriaMgr->HasCompletedObjective(&obj))
                     SetQuestObjectiveData(obj, 1);
+                break;
+            case QUEST_OBJECTIVE_AREA_TRIGGER_ENTER:
+                // already standing inside the area when the quest is taken (e.g. the quest starts from an object in it):
+                // no enter event will come, so count it now
+                for (AreaTrigger const* areaTrigger : GetInsideAreaTriggers())
+                {
+                    if (areaTrigger->GetEntry() == uint32(obj.ObjectID))
+                    {
+                        SetQuestObjectiveData(obj, 1);
+                        break;
+                    }
+                }
                 break;
             default:
                 break;
@@ -25713,6 +25900,21 @@ void Player::SetResurrectRequestData(WorldObject const* caster, uint32 health, u
     _resurrectionData.reset(new ResurrectionData());
     _resurrectionData->GUID = caster->GetGUID();
     _resurrectionData->Location.WorldRelocate(*caster);
+    // The player comes up where the caster stands. A caster whose position the server moved (a bot, ended on a navmesh point) can stand
+    // a little under the floor model that the client collides with: the player put there fell through the floor (row 359, Tasko 0.1.39,
+    // about half of the bot resurrections, in the world and in dungeons). A surface within the caster's own height above its feet is the
+    // floor it stands on, so the spot goes up onto it; never down, and a caster standing on the floor keeps its own spot.
+    if (float const height = caster->GetCollisionHeight(); height > 0.0f)
+    {
+        float const z = _resurrectionData->Location.GetPositionZ();
+        float const floor = caster->GetMapHeight(caster->GetPositionX(), caster->GetPositionY(), z + height - Z_OFFSET_FIND_HEIGHT, true, height);
+        if (floor > z + 0.05f && floor <= z + height)
+        {
+            TC_LOG_INFO("entities.player", "Player::SetResurrectRequestData: {} resurrects {} from z {:.2f} under the floor at {:.2f} (map {})",
+                caster->GetName(), GetName(), z, floor, caster->GetMapId());
+            _resurrectionData->Location.Relocate(caster->GetPositionX(), caster->GetPositionY(), floor, caster->GetOrientation());
+        }
+    }
     _resurrectionData->Health = health;
     _resurrectionData->Mana = mana;
     _resurrectionData->Aura = appliedAura;
@@ -30734,6 +30936,31 @@ void Player::_LoadTraits(PreparedQueryResult configsResult, PreparedQueryResult 
     {
         int32 const ranksBefore = spentRanks(traitConfig);
         std::vector<WorldPackets::Traits::TraitEntry> const entriesBefore = traitConfig.Entries;
+
+        // A node Blizzard gave fewer ranks (WoW Forever, 25 November 2026: Improved Starfire 5 -> 2) holds more ranks than it
+        // can: as on live, every talent point of that config is given back, not only the ranks above the new maximum.
+        auto const overMaxRanks = std::ranges::find_if(traitConfig.Entries, [](WorldPackets::Traits::TraitEntry const& entry)
+        {
+            TraitNodeEntryEntry const* nodeEntry = sTraitNodeEntryStore.LookupEntry(entry.TraitNodeEntryID);
+            return nodeEntry && entry.Rank > 0 && entry.Rank + entry.GrantedRanks > nodeEntry->MaxRanks;
+        });
+        if (overMaxRanks != traitConfig.Entries.end())
+        {
+            TC_LOG_INFO("entities.player.talents", "Player {} ({}): talent config {} (type {}, spec {}) has node {} entry {} at rank {}, above its {} ranks now; every talent point of it is given back.",
+                GetName(), GetGUID().ToString(), traitConfig.ID, AsUnderlyingType(traitConfig.Type), traitConfig.ChrSpecializationID,
+                overMaxRanks->TraitNodeID, overMaxRanks->TraitNodeEntryID, overMaxRanks->Rank + overMaxRanks->GrantedRanks,
+                sTraitNodeEntryStore.AssertEntry(overMaxRanks->TraitNodeEntryID)->MaxRanks);
+
+            traitConfig.Entries.clear();
+            traitConfig.SubTrees.clear();
+            for (UF::TraitEntry const& grantedEntry : TraitMgr::GetGrantedTraitEntriesForConfig(traitConfig, this))
+                traitConfig.Entries.emplace_back(grantedEntry);
+            TraitMgr::ValidateConfig(traitConfig, this, false, true);
+            AddTraitConfig(traitConfig);
+            m_traitConfigStates[traitConfig.ID] = PLAYERSPELL_CHANGED;   // saved emptied: the next login does not reset it again
+            continue;
+        }
+
         TraitMgr::LearnResult const validateResult = TraitMgr::ValidateConfig(traitConfig, this, false, true);
         if (validateResult == TraitMgr::LearnResult::Ok && spentRanks(traitConfig) < ranksBefore)
         {
@@ -32812,6 +33039,10 @@ Pet* Player::SummonPet(uint32 entry, Optional<PetSaveMode> slot, float x, float 
     pet->SetFullHealth();
     pet->SetFullPower(POWER_MANA);
     pet->SetPetNameTimestamp(uint32(GameTime::GetGameTime()));
+
+    // Classic 1.60: a pet made next to an owner on a ship rides the ship (Pet::LoadPetFromDB)
+    if (TransportBase* transport = GetTransport())
+        transport->AddPassenger(pet, transport->GetPositionOffsetTo(pet->GetPosition()));
 
     map->AddToMap(pet->ToCreature());
 

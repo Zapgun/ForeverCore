@@ -3935,10 +3935,10 @@ GameObject.CheckInvalidPosition = 0
 #
 #     Loot.EnableAELoot
 #        Description: Enables AE loot which will allow looting all creatures within a 30 yards radius at once
-#        Default:     1  - (AE loot enabled)
-#                     0  - (AE loot disabled)
+#        Default:     0  - (AE loot disabled, one corpse per loot window as on live)
+#                     1  - (AE loot enabled)
 
-Loot.EnableAELoot = 1
+Loot.EnableAELoot = 0
 
 #
 #     Loot.SharedEncounterLoot
@@ -4066,6 +4066,17 @@ AuctionHouseBot.Vanilla.MarketPrices = 0
 #       Default:     1
 
 AuctionHouseBot.Vanilla.MarketPrices.Scale = 1
+
+#
+#    AuctionHouseBot.Vanilla.MarketPrices.Only
+#       Description: List only items that have a market price in auctionhousebot_market_price. When the prices come from
+#                    live trading, an item without one never traded there: out of era, raid-only, event or never traded.
+#                    Off while no prices are loaded (AuctionHouseBot.Vanilla.MarketPrices = 0 or an empty table), so it
+#                    can not empty the auction house. Read when the bot starts.
+#       Default:     0 - (Disabled, every item the other filters allow)
+#                    1 - (Enabled)
+
+AuctionHouseBot.Vanilla.MarketPrices.Only = 0
 
 #
 #    AuctionHouseBot.Alliance.Items.Amount.Ratio

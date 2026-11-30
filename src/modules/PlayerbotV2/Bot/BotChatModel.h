@@ -45,7 +45,7 @@ public:
     // World thread. A /say line for a bot talking with other bots (the gate gatherings, Fleet/Gathering.h): `system` sets the scene,
     // `chat` is the talk so far as "Name: line" rows (empty: the bot opens it). Under its own `per_minute` cap, and only while the
     // queue is at most half full so a player's whisper always has room. The reply is said in /say and kept for TakeSaid(`key`).
-    static bool AskSay(Player* bot, std::string const& system, std::string const& chat, uint64 key, uint32 per_minute);
+    static bool AskSay(Player* bot, std::string const& system, std::string const& chat, uint64 key, uint32 per_minute, bool rp = false, std::string const& voice = {}, bool flavor = false);
     // World thread. The lines said for `key` since the last call (name, line), oldest first.
     static std::vector<std::pair<std::string, std::string>> TakeSaid(uint64 key);
     // On in the config and not resting after a failed request.

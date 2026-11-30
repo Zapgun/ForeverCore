@@ -1390,26 +1390,18 @@ bool IsSortedBefore(BagSortItem const& left, BagSortItem const& right)
     return left.Guid < right.Guid;
 }
 
-// Packs the backpack and the equipped bags: the client's "clean up bags" button is only the request, the slots are
-// moved here and the client follows the resulting item updates. BankSorter below reuses it for the bank's tab bags.
+// Packs the backpack and the equipped bags (or, for the bank's clean up button, the bank's own slots and the bank bags):
+// the client's "clean up" button is only the request, the slots are moved here and the client follows the item updates.
 class BagSorter
 {
 public:
-    explicit BagSorter(Player* player) : _player(player) { }
-    virtual ~BagSorter() = default;
+    explicit BagSorter(Player* player, bool bank = false) : _player(player), _bank(bank) { }
 
     void Sort();
 
-protected:
-    virtual void Collect();
-    virtual EnumFlag<BagSlotFlags> GetSortFlags(uint8 bagSlot) const;
-
-    bool IsSpecializedBag(uint8 bagSlot) const;
-    void AddContainer(uint8 bagSlot, uint8 firstSlot, uint8 slotCount, bool rightToLeft);
-
-    Player* _player;
-
 private:
+    void Collect();
+    void AddContainer(uint8 bagSlot, uint8 firstSlot, uint8 slotCount, bool rightToLeft);
     void BuildPreference(std::size_t categoryIndex);
     bool BuildPlan();
     bool TryAssign(std::size_t itemIndex, std::vector<bool>& visited);
@@ -1418,9 +1410,14 @@ private:
     uint32 GetSlotRank(BagSortSlot const& slot, BagSortCategory category) const;
     bool CanGoIntoSlot(ItemTemplate const* proto, BagSortSlot const& slot) const;
 
+    void CollectBank();
+
+    Player* _player;
+    bool _bank;
     std::vector<BagSortSlot> _slots;
     std::vector<BagSortItem> _items;
     std::array<std::vector<uint32>, BagSortCategoryCount> _preferences;
+    std::array<bool, BANK_SLOT_BAG_END> _specializedBags = { };
     std::vector<std::size_t> _slotOwner;    // slot index -> item index planned for it
 };
 
@@ -1442,25 +1439,14 @@ void BagSorter::Sort()
     ApplyPlan();
 }
 
-EnumFlag<BagSlotFlags> BagSorter::GetSortFlags(uint8 bagSlot) const
-{
-    return _player->GetBagSlotFlags(bagSlot - INVENTORY_SLOT_BAG_START);
-}
-
-// a bag that only takes one item family keeps its contents sorted inside itself
-bool BagSorter::IsSpecializedBag(uint8 bagSlot) const
-{
-    if (bagSlot == INVENTORY_SLOT_BAG_0)
-        return false;
-
-    Bag* bag = _player->GetBagByPos(bagSlot);
-    ItemTemplate const* bagProto = bag ? bag->GetTemplate() : nullptr;
-    return !bagProto || bagProto->GetClass() != ITEM_CLASS_CONTAINER
-        || (bagProto->GetSubClass() != ITEM_SUBCLASS_CONTAINER && bagProto->GetSubClass() != ITEM_SUBCLASS_REAGENT_CONTAINER);
-}
-
 void BagSorter::Collect()
 {
+    if (_bank)
+    {
+        CollectBank();
+        return;
+    }
+
     bool const rightToLeft = _player->IsSortBagsRightToLeft();
 
     AddContainer(INVENTORY_SLOT_BAG_0, INVENTORY_SLOT_ITEM_START, _player->GetInventorySlotCount(), false);
@@ -1475,13 +1461,41 @@ void BagSorter::Collect()
         if (_player->GetBagSlotFlags(bagSlot - INVENTORY_SLOT_BAG_START).HasFlag(BagSlotFlags::DisableAutoSort))
             continue;
 
+        ItemTemplate const* bagProto = bag->GetTemplate();
+        _specializedBags[bagSlot] = !bagProto || bagProto->GetClass() != ITEM_CLASS_CONTAINER
+            || (bagProto->GetSubClass() != ITEM_SUBCLASS_CONTAINER && bagProto->GetSubClass() != ITEM_SUBCLASS_REAGENT_CONTAINER);
+
         AddContainer(bagSlot, 0, uint8(bag->GetBagSize()), rightToLeft);
+    }
+}
+
+// Classic 1.60 bank: the bank's own slots are the character bank tab bag in BANK_SLOT_BAG_START, the bought bank bag slots
+// hold the player's bags after it. "Ignore the bank when cleaning up" leaves the bank's own slots alone.
+void BagSorter::CollectBank()
+{
+    bool const rightToLeft = _player->IsSortBagsRightToLeft();
+
+    for (uint8 bagSlot = BANK_SLOT_BAG_START; bagSlot < BANK_SLOT_BAG_END; ++bagSlot)
+    {
+        Bag* bag = _player->GetBagByPos(bagSlot);
+        if (!bag)
+            continue;
+
+        bool const bankOwnSlots = bagSlot == BANK_SLOT_BAG_START;
+        if (bankOwnSlots && _player->IsBankAutoSortDisabled())
+            continue;
+
+        ItemTemplate const* bagProto = bag->GetTemplate();
+        _specializedBags[bagSlot] = !bankOwnSlots && (!bagProto || bagProto->GetClass() != ITEM_CLASS_CONTAINER
+            || (bagProto->GetSubClass() != ITEM_SUBCLASS_CONTAINER && bagProto->GetSubClass() != ITEM_SUBCLASS_REAGENT_CONTAINER));
+
+        AddContainer(bagSlot, 0, uint8(bag->GetBagSize()), bankOwnSlots ? false : rightToLeft);
     }
 }
 
 void BagSorter::AddContainer(uint8 bagSlot, uint8 firstSlot, uint8 slotCount, bool rightToLeft)
 {
-    bool const specialized = bagSlot != INVENTORY_SLOT_BAG_0 && IsSpecializedBag(bagSlot);
+    bool const specialized = bagSlot != INVENTORY_SLOT_BAG_0 && _specializedBags[bagSlot];
 
     for (uint8 i = 0; i < slotCount; ++i)
     {
@@ -1525,6 +1539,20 @@ uint32 BagSorter::GetSlotRank(BagSortSlot const& slot, BagSortCategory category)
     if (slot.BagSlot == INVENTORY_SLOT_BAG_0)
         return 2;
 
+    if (_bank)
+    {
+        // the bank's own slots play the backpack's part; the bank bags have no priority settings of their own
+        if (slot.BagSlot == BANK_SLOT_BAG_START)
+            return 2;
+
+        if (Bag const* bag = _player->GetBagByPos(slot.BagSlot))
+            if (ItemTemplate const* bagProto = bag->GetTemplate())
+                if (bagProto->GetClass() == ITEM_CLASS_CONTAINER && bagProto->GetSubClass() == ITEM_SUBCLASS_REAGENT_CONTAINER)
+                    return 0;
+
+        return _specializedBags[slot.BagSlot] ? 1 : 3;
+    }
+
     if (slot.BagSlot == REAGENT_BAG_SLOT_START && category == BagSortCategory::Reagent)
         return 0;
 
@@ -1535,16 +1563,16 @@ uint32 BagSorter::GetSlotRank(BagSortSlot const& slot, BagSortCategory category)
             if (bagProto->GetClass() == ITEM_CLASS_CONTAINER && bagProto->GetSubClass() == ITEM_SUBCLASS_REAGENT_CONTAINER)
                 return 0;
 
-    if (GetSortFlags(slot.BagSlot).HasFlag(GetBagSortPriorityFlag(category)))
+    if (_player->GetBagSlotFlags(slot.BagSlot - INVENTORY_SLOT_BAG_START).HasFlag(GetBagSortPriorityFlag(category)))
         return 0;
 
     // a bag that only takes one item family is filled before the general purpose bags
-    return IsSpecializedBag(slot.BagSlot) ? 1 : 3;
+    return _specializedBags[slot.BagSlot] ? 1 : 3;
 }
 
 bool BagSorter::CanGoIntoSlot(ItemTemplate const* proto, BagSortSlot const& slot) const
 {
-    if (slot.BagSlot == INVENTORY_SLOT_BAG_0)
+    if (slot.BagSlot == INVENTORY_SLOT_BAG_0 || (_bank && slot.BagSlot == BANK_SLOT_BAG_START))
         return true;
 
     Bag* bag = _player->GetBagByPos(slot.BagSlot);
@@ -1638,39 +1666,6 @@ void BagSorter::ApplyPlan()
             break;
     }
 }
-
-// Same packing for the bank's combined view. The bank has no direct-item area: every container is a tab bag
-// (slot 63 the free first tab, the rest equipped bank bags), and the per-tab deposit flags the player sets in
-// the bank UI take the place of the inventory bag slot flags.
-class BankSorter : public BagSorter
-{
-public:
-    using BagSorter::BagSorter;
-
-protected:
-    void Collect() override
-    {
-        bool const rightToLeft = _player->IsSortBagsRightToLeft();
-
-        for (uint8 bagSlot = BANK_SLOT_BAG_START; bagSlot < BANK_SLOT_BAG_END; ++bagSlot)
-        {
-            Bag* bag = _player->GetBagByPos(bagSlot);
-            if (!bag)
-                continue;
-
-            // a tab flagged "ignore when sorting" keeps its contents where they are
-            if (GetSortFlags(bagSlot).HasFlag(BagSlotFlags::DisableAutoSort))
-                continue;
-
-            AddContainer(bagSlot, 0, uint8(bag->GetBagSize()), rightToLeft);
-        }
-    }
-
-    EnumFlag<BagSlotFlags> GetSortFlags(uint8 bagSlot) const override
-    {
-        return _player->GetBankTabDepositFlags(bagSlot - BANK_SLOT_BAG_START);
-    }
-};
 }
 
 void WorldSession::HandleSortAccountBankBags(WorldPackets::Item::SortAccountBankBags& /*sortAccountBankBags*/)
@@ -1694,13 +1689,14 @@ void WorldSession::HandleSortBags(WorldPackets::Item::SortBags& /*sortBags*/)
 
 void WorldSession::HandleSortBankBags(WorldPackets::Item::SortBankBags& /*sortBankBags*/)
 {
-    // as with the backpack cleanup, the slots are moved on the server and the client follows the item updates
+    // the bank's clean up button: same packing as the bags, over the bank's own slots and the bank bags, only at a banker
     if (_player->IsAlive() && CanUseBank())
     {
-        BankSorter sorter(_player);
+        BagSorter sorter(_player, true);
         sorter.Sort();
     }
 
+    // always answered, or the client keeps the bank locked
     SendPacket(WorldPackets::Item::BagCleanupFinished().Write());
 }
 

@@ -69,7 +69,7 @@ public:
     // Asks the program for `bot`'s next line in a talk: `scene` who it is with, where and what about, `chat` the lines so far ("Name:
     // line" each), `key` the talk. False (talk off, `per_minute` reached, players' chat waiting): the caller does without. The line
     // is said in /say and kept for TakeTalk(`key`), like BotChatModel::AskSay.
-    static bool AskTalk(Player* bot, std::string const& scene, std::string const& chat, uint64 key, uint32 per_minute);
+    static bool AskTalk(Player* bot, std::string const& scene, std::string const& chat, uint64 key, uint32 per_minute, bool rp = false, std::string const& voice = {}, bool flavor = false);
     static std::vector<std::pair<std::string, std::string>> TakeTalk(uint64 key);
     // Any thread (idle:react_to_passerby): `bot` just waved at the real player `player` walking past; with Talk on the program may
     // add a short /say line to him (a greeting, a word about his mount). Counted with the talk (Gathering.ChatModelPerMinute).

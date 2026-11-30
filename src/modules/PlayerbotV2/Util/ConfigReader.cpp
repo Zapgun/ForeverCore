@@ -216,6 +216,8 @@ void ConfigReader::apply_from_loaded_config()
         c.GetIntDefault("PlayerbotV2.Threat.OpeningWaitBossMs", 6000, true));
     threat_opening_wait_trash_ms_ = static_cast<uint32>(
         c.GetIntDefault("PlayerbotV2.Threat.OpeningWaitTrashMs", 2000, true));
+    threat_party_pull_delay_ms_ = static_cast<uint32>(
+        std::clamp<int32>(c.GetIntDefault("PlayerbotV2.Threat.PartyPullDelayMs", 2000, true), 0, 4000));
 
     bhv_owner_follow_hold_    = c.GetBoolDefault("Playerbot.Behavior.OwnerFollowHold", true, true);
     bhv_fallback_             = c.GetBoolDefault("Playerbot.Behavior.Fallback", true, true);
@@ -429,6 +431,21 @@ void ConfigReader::apply_from_loaded_config()
             std::string style = c.GetStringDefault("Playerbot.World.Gathering.TalkStyle", "players", true);
             std::transform(style.begin(), style.end(), style.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
             g.rp_talk = style == "rp";
+        g.script_share = uint32(std::clamp<int64_t>(c.GetIntDefault("Playerbot.World.Gathering.TalkScriptedShare", 35, true), 0, 100));
+        {
+            // TalkVoiceMix: three space-separated percentages - verbatim / voiced plain / voiced in character (sums are normalized).
+            std::string mix = c.GetStringDefault("Playerbot.World.Gathering.TalkVoiceMix", "20 40 40", true);
+            unsigned v = 20, n = 40, f = 40;
+            if (sscanf(mix.c_str(), "%u %u %u", &v, &n, &f) >= 2)
+            {
+                unsigned total = v + n + f;
+                if (total)
+                {
+                    g.voice_verbatim = v * 100u / total;
+                    g.voice_normal   = std::min(100u - g.voice_verbatim, n * 100u / total);
+                }
+            }
+        }
         }
     }
     bhv_quest_accept_         = c.GetBoolDefault("Playerbot.Behavior.QuestAccept", true, true);
