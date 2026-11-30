@@ -613,6 +613,16 @@ public:
     ObjectGuid focus_target() const { return focus_target_; }
     void set_focus_target(ObjectGuid g) { focus_target_ = g; }
 
+    // Last continuous emote state the intent executor confirmed (dance,
+    // work, fishing — Emotes.db2 EmoteSpecProc 2). This is a heuristic,
+    // not a server-owned unit state: movement or death may end the visual
+    // without another packet. Written by the intent executor, invalidated
+    // by the bot worker, and read by owner command parsing; 0 = no known
+    // looped emote.
+    uint32 active_emote_state() const { return active_emote_state_.load(std::memory_order_relaxed); }
+    void   set_active_emote_state(uint32 emote_id) { active_emote_state_.store(emote_id, std::memory_order_relaxed); }
+    void   clear_active_emote_state() { active_emote_state_.store(0, std::memory_order_relaxed); }
+
     // ------------------------------------------------------------------
     // Owner squad control — manual / override mode.
     //
@@ -3799,6 +3809,7 @@ private:
     ObjectGuid     flee_to_;
     uint32         flee_until_ms_     = 0;
     ObjectGuid     focus_target_;
+    std::atomic<uint32> active_emote_state_{0};
     // Last trainer NPC GUID we've already bulk-trained against, paired
     // with the level we trained at. Cleared by bumping
     // last_train_level when the bot levels — so re-visiting the same

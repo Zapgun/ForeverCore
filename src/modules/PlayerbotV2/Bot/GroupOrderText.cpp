@@ -69,10 +69,12 @@ std::optional<std::string> ClassifyGroupOrder(std::string_view msg, bool owner_w
     // likewise only got a reply. The Russian lines are the ones the Russian testers use.
     struct Alias { std::string_view words; std::string_view order; };
     // "come here", "mount up" and "get off your mount" likewise reached only the AI chat (Karrz, 2026-11-08).
-    static constexpr std::array<Alias, 16> kAliases = { {
+    static constexpr std::array<Alias, 20> kAliases = { {
         { "wait", "stay" }, { "wait here", "stay" }, { "stay here", "stay" }, { "wait for me", "stay" }, { "hold position", "stay" },
         { "follow me", "follow" }, { "come with me", "follow" }, { "with me", "follow" }, { "come here", "come" },
         { "mount up", "mount" }, { "get mounted", "mount" }, { "get off your mount", "dismount" },
+        { "stop dance", "stop dance" }, { "stop dancing", "stop dancing" },
+        { "stop emote", "stop emote" }, { "stop emoting", "stop emoting" },
         { "\xD0\xBF\xD0\xBE \xD0\xBA\xD0\xBE\xD0\xBD\xD1\x8F\xD0\xBC", "mount" },                      // "по коням"
         { "\xD0\xB6\xD0\xB4\xD0\xB8", "stay" },                                                        // "жди"
         { "\xD1\x81\xD1\x82\xD0\xBE\xD0\xB9", "stay" },                                                // "стой"

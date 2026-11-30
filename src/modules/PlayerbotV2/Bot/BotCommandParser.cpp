@@ -55,6 +55,7 @@
 #include "ObjectMgr.h"     // sObjectMgr->GetItemTemplate
 #include "SpellInfo.h"     // SpellInfo for /spell <id>
 #include "SpellMgr.h"      // sSpellMgr for /spell lookup
+#include "SharedDefines.h" // EMOTE_STATE_NONE for stopping looped emotes
 #include "Bag.h"  // MAX_BAG_SIZE for /mailitem bag walk
 #include "TradeData.h"     // "enchant <item>" opens a trade
 #include "TradePackets.h"
@@ -75,6 +76,7 @@
 #include <cmath>            // std::sqrt for /wq distance display
 #include <vector>           // ranked vector inside /wq
 #include "CharacterCache.h"  // sCharacterCache for friend/ignore name→guid lookup
+#include "Pet.h"             // pet combat outranks the emote meaning of bare stop
 #include "PetDefines.h"      // PetStable + PET_SAVE_FIRST_STABLE_SLOT for /stable
 #include "Cell.h"
 #include "CellImpl.h"
@@ -219,6 +221,19 @@ ParsedCommand SplitArgs(std::string const& line)
         catch (...) { /* overflow — silently drop the token */ }
     }
     return out;
+}
+
+// "stop dancing!" / "stop emote now" name the emote branch of stop by
+// their first word; punctuation is chatter, not part of the action name.
+bool IsStopEmoteAction(std::string_view tail)
+{
+    if (tail.empty())
+        return false;
+    size_t const end = tail.find_first_of(" \t");
+    std::string_view action = tail.substr(0, end);
+    while (!action.empty() && (action.back() == '.' || action.back() == '!' || action.back() == ','))
+        action.remove_suffix(1);
+    return action == "dance" || action == "dancing" || action == "emote" || action == "emoting";
 }
 
 // Authorization: explicit owner binding wins. Falls back to the
@@ -2891,6 +2906,10 @@ static void ConfirmWhisperOrder(Player* sender, Player* bot, std::string const& 
         text = me + ": coming to you";
     else if (n == "flee" || n == "retreat" || n == "runaway")
         text = me + ": fleeing to you";
+    else if (n == "stop dance" || n == "stop dancing")
+        text = me + ": stopped dancing";
+    else if (n == "stop emote" || n == "stop emoting")
+        text = me + ": stopped emoting";
     else if (n == "stop" || n == "disengage")
         text = me + ": stopped";
     else if (n == "unfollow" || n == "nofollow")
@@ -5956,13 +5975,42 @@ bool BotCommandParser::DispatchSingleImpl(Player* sender, Player* bot, std::stri
         }
         return true;
     }
+    if (cmd == "stop" && IsStopEmoteAction(parsed.tail))
+    {
+        // Explicit action form: stop dance / stop dancing / stop emote /
+        // stop emoting. This is deliberately not combat-contextual — the
+        // owner named the activity, so clear the looped emote state even
+        // if a fight is also going on.
+        Push(bot, PerformEmoteIntent{EMOTE_STATE_NONE, ObjectGuid::Empty});
+        return true;
+    }
     if (cmd == "stop" || cmd == "passive" || cmd == "disengage")
     {
+        BotAI* ai = Services::Registry().ai(bot->GetGUID().GetCounter());
+        if (cmd == "stop" && parsed.tail.empty() && ai)
+        {
+            // Bare stop is contextual. Combat (including an owner's engage
+            // order still walking toward its target) keeps the established
+            // break-combat meaning; otherwise a known looped emote is the
+            // activity being stopped. Attack-in-progress signals outrank
+            // the emote hint because the hint can lag the visual by a tick.
+            uint32 const now = GameTime::GetGameTimeMS();
+            bool pet_combat = false;
+            if (Pet const* pet = bot->GetPet())
+                pet_combat = pet->IsInCombat() || pet->GetVictim();
+            bool const combat_context = bot->IsInCombat() || bot->GetVictim() || pet_combat ||
+                                        (ai->is_manual_mode(now) && ai->owner_command() == BotAI::OwnerCommand::Engage);
+            if (!combat_context && ai->active_emote_state() != 0)
+            {
+                Push(bot, PerformEmoteIntent{EMOTE_STATE_NONE, ObjectGuid::Empty});
+                return true;
+            }
+        }
         Push(bot, StopAttackIntent{});
         // Stop is stop for the pet too (a pet left on its target keeps pulling), and ends the attack / pull window and an engage order
         // so nothing in the bot's rules starts the fight again.
         Push(bot, PetSetCommandStateIntent{1});
-        if (BotAI* ai = Services::Registry().ai(bot->GetGUID().GetCounter()))
+        if (ai)
         {
             ai->close_owner_order_window();
             if (ai->owner_command() == BotAI::OwnerCommand::Engage)
