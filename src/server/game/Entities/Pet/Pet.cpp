@@ -425,7 +425,7 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
         owner->ToPlayer()->SetLastPetNumber(petInfo->PetNumber);
 
     owner->GetSession()->AddQueryHolderCallback(CharacterDatabase.DelayQueryHolder(std::make_shared<PetLoadQueryHolder>(ownerid, petInfo->PetNumber)))
-        .AfterComplete([this, owner, session = owner->GetSession(), isTemporarySummon, current, savedhealth, savedmana, lastSaveTime = petInfo->LastSaveTime, specializationId = petInfo->SpecializationId, petNumber = petInfo->PetNumber](SQLQueryHolderBase const& holder)
+        .AfterComplete([this, owner, session = owner->GetSession(), isTemporarySummon, current, savedhealth, savedmana, createMaxHealth = GetMaxHealth(), lastSaveTime = petInfo->LastSaveTime, specializationId = petInfo->SpecializationId, petNumber = petInfo->PetNumber](SQLQueryHolderBase const& holder)
     {
         // The pet entered the world synchronously, so ownership resolution applies normally: if it
         // was removed, unlinked or superseded while dressing was in flight, the owner's pet lookup
@@ -477,6 +477,12 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
                     GetGUID().ToString(), expectedScalingSpell, petNumber, GetEntry(), uint32(getPetType()));
             }
         }
+
+        // The scaling auras dressed above raise the pet's max health far beyond the unscaled base
+        // creation filled it to. Carry current health up by the gained amount first — a fresh pet
+        // thereby arrives actually full — then apply the saved-state restoration over it.
+        if (uint32 maxNow = GetMaxHealth(); maxNow > createMaxHealth)
+            SetHealth(std::min<uint64>(GetHealth() + (maxNow - createMaxHealth), maxNow));
 
         // Current health and mana are restored only now that dressing is complete: SetHealth/SetPower
         // clamp to their maxima, which have reached their final owner-scaled values through the auras
@@ -2432,9 +2438,17 @@ void Pet::LearnPetPassives()
 
 void Pet::RecalculateOwnerScalingAuras()
 {
+    // A max-health gain through the scaling auras heals by the gained amount, the way a stamina
+    // buff does on a player: without it every owner stat improvement (gear swap, buff, level)
+    // would leave the pet visibly injured until slow regen caught up.
+    uint32 maxBefore = GetMaxHealth();
     for (uint32 spellId : { SPELL_FOREVER_HUNTER_PET_SCALING, SPELL_FOREVER_WARLOCK_PET_SCALING })
         if (Aura* aura = GetAura(spellId))
             aura->RecalculateAmountOfEffects();
+
+    uint32 maxAfter = GetMaxHealth();
+    if (maxAfter > maxBefore)
+        SetHealth(std::min<uint64>(GetHealth() + (maxAfter - maxBefore), maxAfter));
 }
 
 void Pet::CastPetAuras(bool current)
