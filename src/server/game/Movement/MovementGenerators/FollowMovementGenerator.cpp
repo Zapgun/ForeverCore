@@ -18,6 +18,7 @@
 #include "FollowMovementGenerator.h"
 #include "Creature.h"
 #include "CreatureAI.h"
+#include "GameTime.h"
 #include "MoveSpline.h"
 #include "MoveSplineInit.h"
 #include "Optional.h"
@@ -26,10 +27,93 @@
 #include "Unit.h"
 #include "Player.h"
 #include "WorldSession.h"
+#include <algorithm>
+#include <cmath>
 
-// Target drift (yards) a playerbot follower tolerates before re-pathing a follow spline that is
-// still in flight. 2.5y at run speed is ~0.35 s of leader movement.
+// Target drift (yards) a follower tolerates before re-pathing a follow spline that is still in
+// flight when no velocity estimate is available. 2.5y at run speed is ~0.35 s of leader movement.
 static constexpr float FOLLOW_BOT_REPATH_DIST = 2.5f;
+// With a velocity estimate the next spline is aimed ahead of the leader instead; keep it unless
+// the leader has gone past the lookahead or is no longer where the estimate put it.
+static constexpr float FOLLOW_BOT_PREDICTION_ERROR_DIST = 2.5f;
+static constexpr float FOLLOW_BOT_PREDICT_DISTANCE = 7.0f;
+static constexpr float FOLLOW_BOT_PREDICT_MIN_SECONDS = 0.75f;
+static constexpr float FOLLOW_BOT_PREDICT_MAX_SECONDS = 1.4f;
+
+static float MovementDirectionOffset(uint64 directionFlags)
+{
+    switch (directionFlags)
+    {
+        case MOVEMENTFLAG_NONE:
+        case MOVEMENTFLAG_FORWARD:
+        case MOVEMENTFLAG_FORWARD | MOVEMENTFLAG_BACKWARD:
+        case MOVEMENTFLAG_STRAFE_LEFT | MOVEMENTFLAG_STRAFE_RIGHT:
+        case MOVEMENTFLAG_FORWARD | MOVEMENTFLAG_STRAFE_LEFT | MOVEMENTFLAG_STRAFE_RIGHT:
+        case MOVEMENTFLAG_FORWARD | MOVEMENTFLAG_BACKWARD | MOVEMENTFLAG_STRAFE_LEFT | MOVEMENTFLAG_STRAFE_RIGHT:
+            return 0.0f;
+        case MOVEMENTFLAG_BACKWARD:
+        case MOVEMENTFLAG_BACKWARD | MOVEMENTFLAG_STRAFE_LEFT | MOVEMENTFLAG_STRAFE_RIGHT:
+            return static_cast<float>(M_PI);
+        case MOVEMENTFLAG_STRAFE_LEFT:
+        case MOVEMENTFLAG_FORWARD | MOVEMENTFLAG_BACKWARD | MOVEMENTFLAG_STRAFE_LEFT:
+            return static_cast<float>(M_PI / 2);
+        case MOVEMENTFLAG_FORWARD | MOVEMENTFLAG_STRAFE_LEFT:
+            return static_cast<float>(M_PI / 4);
+        case MOVEMENTFLAG_BACKWARD | MOVEMENTFLAG_STRAFE_LEFT:
+            return static_cast<float>(3 * M_PI / 4);
+        case MOVEMENTFLAG_STRAFE_RIGHT:
+        case MOVEMENTFLAG_FORWARD | MOVEMENTFLAG_BACKWARD | MOVEMENTFLAG_STRAFE_RIGHT:
+            return static_cast<float>(-M_PI / 2);
+        case MOVEMENTFLAG_FORWARD | MOVEMENTFLAG_STRAFE_RIGHT:
+            return static_cast<float>(-M_PI / 4);
+        case MOVEMENTFLAG_BACKWARD | MOVEMENTFLAG_STRAFE_RIGHT:
+            return static_cast<float>(-3 * M_PI / 4);
+        default:
+            return 0.0f;
+    }
+}
+
+// Best-effort ground velocity of the follow target, yards per second. Server-driven units already
+// know the spline they are on; player-controlled units only expose their movement flags, so strafing
+// and backpedalling are reduced to the same directional model the spell targeting code uses.
+static bool EstimateTargetVelocity(Unit const* target, float& velocityX, float& velocityY, float& velocityZ)
+{
+    velocityX = velocityY = velocityZ = 0.0f;
+    if (!target || !target->isMoving())
+        return false;
+
+    if (!target->movespline->Finalized())
+    {
+        Movement::Location const now = target->movespline->ComputePosition();
+        Movement::Location const future = target->movespline->ComputePosition(1000);
+        velocityX = future.x - now.x;
+        velocityY = future.y - now.y;
+        velocityZ = future.z - now.z;
+        return velocityX * velocityX + velocityY * velocityY + velocityZ * velocityZ > 0.01f;
+    }
+
+    uint64 const directionFlags = uint64(target->m_movementInfo.GetMovementFlags() &
+        (MOVEMENTFLAG_FORWARD | MOVEMENTFLAG_BACKWARD | MOVEMENTFLAG_STRAFE_LEFT | MOVEMENTFLAG_STRAFE_RIGHT));
+    if (!directionFlags)
+        return false;
+
+    MovementFlags const moveFlags = target->m_movementInfo.GetMovementFlags();
+    UnitMoveType moveType = MOVE_RUN;
+    if (moveFlags & MOVEMENTFLAG_FLYING)
+        moveType = MOVE_FLIGHT;
+    else if (moveFlags & MOVEMENTFLAG_SWIMMING)
+        moveType = MOVE_SWIM;
+    else if (directionFlags == MOVEMENTFLAG_BACKWARD)
+        moveType = MOVE_RUN_BACK;
+    else if (moveFlags & MOVEMENTFLAG_WALKING)
+        moveType = MOVE_WALK;
+
+    float const speed = target->GetSpeed(moveType);
+    float const angle = target->GetOrientation() + MovementDirectionOffset(directionFlags);
+    velocityX = std::cos(angle) * speed;
+    velocityY = std::sin(angle) * speed;
+    return speed > 0.1f;
+}
 
 static void DoMovementInform(Unit* owner, Unit* target)
 {
@@ -69,6 +153,9 @@ bool FollowMovementGenerator::Initialize(Unit* owner)
     UpdatePetSpeed(owner);
     _path = nullptr;
     _lastTargetPosition.reset();
+    _lastLaunchMs = 0;
+    _targetVelocityX = _targetVelocityY = _targetVelocityZ = 0.0f;
+    _predictedRepathDist = 0.0f;
     // Pets and guardians of a player are throttled too: MoveSplineInit sends them the same stop packet before every new spline
     // (PlayerSideUnit), so a pet re-pathing on every step of its bot owner (a monster spline moves the owner every map update) was
     // shown sliding in its run pose, as if hovering (Karrz, Ironforge 2026-10-26: a bot hunter's wolf).
@@ -143,16 +230,32 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
         DoMovementInform(owner, target);
     }
 
-    // Playerbot followers: while a follow spline is still in flight, re-path only once the
-    // target has drifted FOLLOW_BOT_REPATH_DIST from where it stood at the last launch.
-    // The stock rule re-paths and re-launches on ANY target movement, i.e. every map update
-    // while the leader runs; with a raid of bot followers that is tens of SMSG_ON_MONSTER_MOVE
-    // per bot per second to every viewer (and a pathfind each), which chokes the client.
-    // _lastTargetPosition is left untouched while holding, so the drift accumulates; a
-    // finished spline, a speed change (reset) or a large drift re-paths exactly as before.
-    if (_throttleRepath && _lastTargetPosition && owner->HasUnitState(UNIT_STATE_FOLLOW_MOVE) && !owner->movespline->Finalized()
-        && _lastTargetPosition->GetExactDistSq(target->GetPosition()) < FOLLOW_BOT_REPATH_DIST * FOLLOW_BOT_REPATH_DIST)
-        return true;
+    // Player-side followers: while a follow spline is still in flight, do not re-path for every
+    // step of the leader. The stock rule re-launches on ANY target movement; for a player unit or
+    // player-owned pet every launch is a client stop packet plus a new spline, which restarts the
+    // locomotion animation. A velocity-estimated spline is aimed ahead of the leader and is kept
+    // until the leader either outruns the lookahead or diverges from the estimate (a stop or turn).
+    if (_throttleRepath && _lastTargetPosition && owner->HasUnitState(UNIT_STATE_FOLLOW_MOVE) && !owner->movespline->Finalized())
+    {
+        bool predictionWrong = false;
+        bool const hasVelocity = _predictedRepathDist > 0.0f &&
+            _targetVelocityX * _targetVelocityX + _targetVelocityY * _targetVelocityY + _targetVelocityZ * _targetVelocityZ > 0.01f;
+        if (hasVelocity && _lastLaunchMs)
+        {
+            float const elapsedSeconds = float(GameTime::GetGameTimeMS() - _lastLaunchMs) / 1000.0f;
+            float const expectedX = _lastTargetPosition->GetPositionX() + _targetVelocityX * elapsedSeconds;
+            float const expectedY = _lastTargetPosition->GetPositionY() + _targetVelocityY * elapsedSeconds;
+            float const errorX = target->GetPositionX() - expectedX;
+            float const errorY = target->GetPositionY() - expectedY;
+            // Use horizontal error only: ground terrain makes the exact Z prediction diverge even
+            // when the leader is still moving in the predicted direction.
+            predictionWrong = errorX * errorX + errorY * errorY >= FOLLOW_BOT_PREDICTION_ERROR_DIST * FOLLOW_BOT_PREDICTION_ERROR_DIST;
+        }
+
+        float const repathDist = hasVelocity ? _predictedRepathDist : FOLLOW_BOT_REPATH_DIST;
+        if (!predictionWrong && _lastTargetPosition->GetExactDistSq(target->GetPosition()) < repathDist * repathDist)
+            return true;
+    }
 
     if (!_lastTargetPosition || _lastTargetPosition->GetExactDistSq(target->GetPosition()) > 0.0f)
     {
@@ -180,6 +283,25 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             }
 
             target->GetNearPoint(owner, x, y, z, range, target->ToAbsoluteAngle(tAngle));
+            float const baseX = x, baseY = y, baseZ = z;
+
+            float velocityX = 0.0f, velocityY = 0.0f, velocityZ = 0.0f;
+            float predictedRepathDist = 0.0f;
+            bool predicted = false;
+            if (_throttleRepath && EstimateTargetVelocity(target, velocityX, velocityY, velocityZ))
+            {
+                float const targetSpeed = std::sqrt(velocityX * velocityX + velocityY * velocityY + velocityZ * velocityZ);
+                if (targetSpeed > 0.1f)
+                {
+                    float const aheadSeconds = std::clamp(FOLLOW_BOT_PREDICT_DISTANCE / targetSpeed,
+                        FOLLOW_BOT_PREDICT_MIN_SECONDS, FOLLOW_BOT_PREDICT_MAX_SECONDS);
+                    x += velocityX * aheadSeconds;
+                    y += velocityY * aheadSeconds;
+                    z += velocityZ * aheadSeconds;
+                    predictedRepathDist = targetSpeed * aheadSeconds + 1.5f;
+                    predicted = true;
+                }
+            }
 
             // pets are allowed to "cheat" on pathfinding when following their master
             bool allowShortcut = false;
@@ -190,6 +312,17 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             }
 
             bool success = _path->CalculatePath(x, y, z, allowShortcut);
+            if ((!success || (_path->GetPathType() & PATHFIND_NOPATH)) && predicted)
+            {
+                // A straight prediction can cut across a corner or end a yard inside geometry. Keep
+                // the follow alive with the unpredicated anchor; the next launch estimates again.
+                x = baseX;
+                y = baseY;
+                z = baseZ;
+                success = _path->CalculatePath(x, y, z, allowShortcut);
+                predicted = false;
+                predictedRepathDist = 0.0f;
+            }
             if (!success || (_path->GetPathType() & PATHFIND_NOPATH))
             {
                 owner->StopMoving();
@@ -204,7 +337,20 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             if (!_ignoreTargetWalk)
                 init.SetWalk(target->IsWalking());
             init.SetFacing(target->GetOrientation());
-            init.Launch();
+            if (init.Launch() > 0)
+            {
+                _lastLaunchMs = GameTime::GetGameTimeMS();
+                _targetVelocityX = predicted ? velocityX : 0.0f;
+                _targetVelocityY = predicted ? velocityY : 0.0f;
+                _targetVelocityZ = predicted ? velocityZ : 0.0f;
+                _predictedRepathDist = predictedRepathDist;
+            }
+            else
+            {
+                _lastLaunchMs = 0;
+                _targetVelocityX = _targetVelocityY = _targetVelocityZ = 0.0f;
+                _predictedRepathDist = 0.0f;
+            }
         }
     }
     return true;
