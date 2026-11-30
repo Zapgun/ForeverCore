@@ -484,7 +484,13 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
         // silently discarded the rest — the pet entered the world looking injured, then visibly
         // regenerated the difference on every login or teleport.
         if (getPetType() == SUMMON_PET && !current)
+        {
+            // A freshly summoned demon is a new pet at full strength. Its health must be filled
+            // here, after the scaling auras have raised its max — creation filled it only to the
+            // unscaled base, leaving a re-cast demon visibly most-of-a-bar short.
+            SetFullHealth();
             SetFullPower(POWER_MANA);
+        }
         else if (savedhealth || getPetType() != HUNTER_PET)
         {
             SetHealth(savedhealth);
