@@ -23889,10 +23889,19 @@ void Player::RemovePet(Pet* pet, PetSaveMode mode, bool returnreagent)
     pet->SavePetToDB(mode);
 
     PetStable::PetInfo const* currentPet = m_petStable->GetCurrentPet();
-    ASSERT(currentPet && currentPet->PetNumber == pet->GetCharmInfo()->GetPetNumber());
+    bool const stableRecordMatches = currentPet && currentPet->PetNumber == pet->GetCharmInfo()->GetPetNumber();
+    if (!stableRecordMatches)
+    {
+        // Pets can be removed while their asynchronous load/save state is in flux (notably bot warlock
+        // demons at logout). The removal must still complete; aborting the whole server here leaves every
+        // other player offline for a bookkeeping mismatch in one pet.
+        TC_LOG_ERROR("entities.pet", "Player::RemovePet: Player '{}' ({}) removing pet entry {} pet number {} without a matching current stable record",
+            GetName(), GetGUID().ToString(), pet->GetEntry(), pet->GetCharmInfo()->GetPetNumber());
+    }
+
     if (mode == PET_SAVE_NOT_IN_SLOT)
         m_petStable->CurrentPetIndex.reset();
-    else if (mode == PET_SAVE_AS_DELETED)
+    else if (mode == PET_SAVE_AS_DELETED && stableRecordMatches)
     {
         if (m_activePlayerData->PetStable.has_value())
         {
