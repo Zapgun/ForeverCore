@@ -638,8 +638,55 @@ void Pet::SavePetToDB(PetSaveMode mode)
         // save pet
         std::string actionBar = GenerateActionBarData();
 
-        ASSERT(owner->GetPetStable()->GetCurrentPet() && owner->GetPetStable()->GetCurrentPet()->PetNumber == m_charmInfo->GetPetNumber());
-        FillPetInfo(owner->GetPetStable()->GetCurrentPet(), owner->GetTemporaryPetReactState());
+        PetStable* petStable = owner->GetPetStable();
+        uint32 const petNumber = m_charmInfo->GetPetNumber();
+        PetStable::PetInfo* currentPet = petStable->GetCurrentPet();
+        if (!currentPet || currentPet->PetNumber != petNumber)
+        {
+            bool repaired = false;
+            if (owner->GetPet() == this)
+            {
+                // The controlled pet is the authoritative current pet. Async load/removal can leave
+                // CurrentPetIndex cleared while the pet itself is still owned and resolvable; rebuild
+                // the index from the pet number instead of crashing or writing the wrong stable row.
+                for (uint32 activeIndex = 0; activeIndex < petStable->ActivePets.size(); ++activeIndex)
+                {
+                    if (petStable->ActivePets[activeIndex] && petStable->ActivePets[activeIndex]->PetNumber == petNumber)
+                    {
+                        petStable->SetCurrentActivePetIndex(activeIndex);
+                        repaired = true;
+                        break;
+                    }
+                }
+
+                if (!repaired)
+                {
+                    for (uint32 unslottedIndex = 0; unslottedIndex < petStable->UnslottedPets.size(); ++unslottedIndex)
+                    {
+                        if (petStable->UnslottedPets[unslottedIndex].PetNumber == petNumber)
+                        {
+                            petStable->SetCurrentUnslottedPetIndex(unslottedIndex);
+                            repaired = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (!repaired)
+            {
+                TC_LOG_ERROR("entities.pet", "Pet::SavePetToDB: pet {} number {} owner {} has no matching stable record (owner pet {}), skipping save",
+                    GetGUID().ToString(), petNumber, owner->GetGUID().ToString(), owner->GetPetGUID().ToString());
+                return;
+            }
+
+            currentPet = petStable->GetCurrentPet();
+            TC_LOG_ERROR("entities.pet", "Pet::SavePetToDB: repaired current stable index for pet {} number {} owner {}",
+                GetGUID().ToString(), petNumber, owner->GetGUID().ToString());
+        }
+
+        ASSERT(currentPet && currentPet->PetNumber == petNumber);
+        FillPetInfo(currentPet, owner->GetTemporaryPetReactState());
 
         stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_PET);
         stmt->setUInt32(0, m_charmInfo->GetPetNumber());
