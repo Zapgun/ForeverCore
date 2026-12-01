@@ -137,12 +137,30 @@ FollowMovementGenerator::FollowMovementGenerator(Unit* target, float range, Opti
 }
 FollowMovementGenerator::~FollowMovementGenerator() = default;
 
+// A pet following its owner holds a true formation flank (hunter pets dead left at 90 degrees) instead of
+// trailing anywhere inside the stock chase-angle band. The official client shows the pet settling exactly
+// beside the owner, so the loose stickiness of curAngle and the +-45 degree tolerance do not apply there.
+static bool IsExactFormationFollower(Unit* owner, Unit const* target)
+{
+    Pet const* pet = owner->ToPet();
+    return pet && target && pet->GetOwnerGUID() == target->GetGUID();
+}
+
+// Tight arrival tolerance for formation pets: 5 degrees is ~0.35 y of arc at 4 y out, visually dead beside.
+static constexpr float FORMATION_ARRIVE_TOLERANCE = static_cast<float>(M_PI) / 36.0f;
+
 static bool PositionOkay(Unit* owner, Unit* target, float range, Optional<ChaseAngle> angle = {})
 {
     if (!owner->IsInDist(target, owner->GetCombatReach() + target->GetCombatReach() + range))
         return false;
 
-    return !angle || angle->IsAngleOkay(target->GetRelativeAngle(owner));
+    if (!angle)
+        return true;
+
+    if (IsExactFormationFollower(owner, target))
+        return ChaseAngle(angle->RelativeAngle, FORMATION_ARRIVE_TOLERANCE).IsAngleOkay(target->GetRelativeAngle(owner));
+
+    return angle->IsAngleOkay(target->GetRelativeAngle(owner));
 }
 
 bool FollowMovementGenerator::Initialize(Unit* owner)
@@ -271,7 +289,11 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             // select angle
             float tAngle;
             float const curAngle = target->GetRelativeAngle(owner);
-            if (!_angle || _angle->IsAngleOkay(curAngle))
+            if (_angle && IsExactFormationFollower(owner, target))
+                // Formation pets always aim at the nominal flank: the stock stickiness below converges no further
+                // than the edge of the tolerance band, which left the pet trailing behind-left instead of beside.
+                tAngle = _angle->RelativeAngle;
+            else if (!_angle || _angle->IsAngleOkay(curAngle))
                 tAngle = curAngle;
             else
             {
