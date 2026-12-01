@@ -406,7 +406,17 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             AddFlag(MOVEMENTGENERATOR_FLAG_INFORM_ENABLED);
 
             Movement::MoveSplineInit init(owner);
-            init.MovebyPath(_path->GetPath());
+            // DIAGNOSTIC: formation pets get straight-line splines (no navmesh path) to test whether
+            // jagged navmesh paths are the source of the visible jank. Not shippable - walls are not respected.
+            if (formationPet)
+            {
+                auto const& navPath = _path->GetPath();
+                std::vector<G3D::Vector3> straightPath(navPath.begin(), navPath.begin() + 1);
+                straightPath.push_back(*(navPath.end() - 1));
+                init.MovebyPath(straightPath);
+            }
+            else
+                init.MovebyPath(_path->GetPath());
             if (formationPet)
             {
                 // Speed encoded through the spline duration, per the official capture (build 71139): MoveTime
