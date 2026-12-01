@@ -62,7 +62,6 @@ class FollowMovementGenerator : public MovementGenerator, public AbstractFollowe
         std::unique_ptr<PathGenerator> _path;
         Optional<Position> _lastTargetPosition;
         uint32 _lastLaunchMs = 0;
-        uint32 _lastSplineSettleMs = 0; // getMSTime() at which the client merge window on our last spline closes; see Update
         float _targetVelocityX = 0.0f;
         float _targetVelocityY = 0.0f;
         float _targetVelocityZ = 0.0f;
