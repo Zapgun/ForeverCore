@@ -154,6 +154,8 @@ static constexpr float FORMATION_ARRIVE_DIST = 0.5f;
 static constexpr float FORMATION_SPLINE_SECONDS = 1.079f;
 // Fastest a formation pet may run as a multiple of the leader's speed: the capture tops out ~24 y/s.
 static constexpr float FORMATION_MAX_SPEED_MULT = 2.6f;
+// Isolation switch for the duration-encoded velocity experiment (currently off: constant unit speed).
+static constexpr bool FORMATION_DURATION_VELOCITY_ENABLED = false;
 // Formation pets settle closer than the stock combat-reach padding implies: ~2/3 of the stock distance.
 static constexpr float FORMATION_REST_DIST_MULT = 2.0f / 3.0f;
 
@@ -412,26 +414,28 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
                 // mid-flight and never complete - the client stays in its blending state and the locomotion
                 // animation never restarts. Speed falls out of the duration: floored at the leader's speed in
                 // formation, scaling with the length of the path back, capped at 2.6x (~24 y/s in the capture).
-                bool const walking = !_ignoreTargetWalk && target->IsWalking();
-                float const baseSpeed = owner->GetSpeed(walking ? MOVE_WALK : MOVE_RUN);
-                auto pathPoints = _path->GetPath();
-                float pathLen = 0.0f;
-                if (!pathPoints.empty())
+                // ISOLATION TEST: duration-encoded velocity disabled - splines run at the pet's normal unit
+                // speed, the same constant speed every time. The theory under test: live has exactly two
+                // speeds (leader pace and catch-up pace), nothing in between and nothing slower, and the
+                // continuously varying spline velocity is what produces the jitter.
+                if constexpr (FORMATION_DURATION_VELOCITY_ENABLED)
                 {
-                    float px = owner->GetPositionX(), py = owner->GetPositionY(), pz = owner->GetPositionZ();
-                    for (auto const& point : pathPoints)
+                    bool const walking = !_ignoreTargetWalk && target->IsWalking();
+                    float const baseSpeed = owner->GetSpeed(walking ? MOVE_WALK : MOVE_RUN);
+                    auto pathPoints = _path->GetPath();
+                    float pathLen = 0.0f;
+                    if (!pathPoints.empty())
                     {
-                        float const dx = point.x - px, dy = point.y - py, dz = point.z - pz;
-                        pathLen += std::sqrt(dx * dx + dy * dy + dz * dz);
-                        px = point.x; py = point.y; pz = point.z;
+                        float px = owner->GetPositionX(), py = owner->GetPositionY(), pz = owner->GetPositionZ();
+                        for (auto const& point : pathPoints)
+                        {
+                            float const dx = point.x - px, dy = point.y - py, dz = point.z - pz;
+                            pathLen += std::sqrt(dx * dx + dy * dy + dz * dz);
+                            px = point.x; py = point.y; pz = point.z;
+                        }
                     }
+                    init.SetVelocity(std::clamp(pathLen / FORMATION_SPLINE_SECONDS, 0.1f, baseSpeed * FORMATION_MAX_SPEED_MULT));
                 }
-                // No floor, ever: with velocity purely pathLen/duration the spline ALWAYS runs exactly
-                // FORMATION_SPLINE_SECONDS, so it can never complete early. Pace-keeping needs no floor either -
-                // in formation the computed speed comes out below the leader's, the pet drifts back slightly,
-                // the path lengthens and the speed rises: a self-stabilizing trailing equilibrium, matching
-                // what the capture shows on live.
-                init.SetVelocity(std::clamp(pathLen / FORMATION_SPLINE_SECONDS, 0.1f, baseSpeed * FORMATION_MAX_SPEED_MULT));
                 // Official sets this unverified bit on virtually every spline (capture: 0x91200000). It is the one
                 // remaining wire difference from our pet splines - a candidate for the client's seamless-continuation
                 // hint, i.e. blend the replacement instead of restarting the locomotion animation.
