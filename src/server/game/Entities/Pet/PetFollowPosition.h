@@ -9,7 +9,9 @@ namespace PetFollowPosition
 {
 inline float FollowAngle(PetType type, float inheritedAngle)
 {
-    return type == HUNTER_PET ? PET_FOLLOW_ANGLE * 0.5f : inheritedAngle;
+    // Hunter pets ride the back-left flank, not the hard side: an official-realm capture (build 71139) shows the pet holding
+    // about 4 y off at ~145 degrees behind-left of the running owner (-3.2 y forward, +2.4 y lateral), not at 90 degrees.
+    return type == HUNTER_PET ? PET_FOLLOW_ANGLE * 0.8f : inheritedAngle;
 }
 
 struct Offset { float Distance; float Angle; };

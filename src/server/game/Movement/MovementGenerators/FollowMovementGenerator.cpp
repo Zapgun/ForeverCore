@@ -338,6 +338,24 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             if (!_ignoreTargetWalk)
                 init.SetWalk(target->IsWalking());
             init.SetFacing(target->GetOrientation());
+
+            // A pet that fell out of formation rushes back: the official server scales its follow spline speed with how far
+            // behind it is (capture, build 71139: 1.0x owner speed within ~4 y, ~1.8x at 7-8 y, capping ~2.6x / 24 y/s).
+            // Without the boost the pet only mirrors the leader's speed and trails behind permanently.
+            if (Pet* oPet = owner->ToPet())
+            {
+                if (target->GetGUID() == oPet->GetOwnerGUID())
+                {
+                    float const dist = owner->GetExactDist(target);
+                    float const mult = std::clamp(dist / 4.0f, 1.0f, 2.6f);
+                    if (mult > 1.0f)
+                    {
+                        bool const walking = !_ignoreTargetWalk && target->IsWalking();
+                        init.SetVelocity(owner->GetSpeed(walking ? MOVE_WALK : MOVE_RUN) * mult);
+                    }
+                }
+            }
+
             if (init.Launch() > 0)
             {
                 _lastLaunchMs = GameTime::GetGameTimeMS();
