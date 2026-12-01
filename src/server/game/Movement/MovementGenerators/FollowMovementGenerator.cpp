@@ -297,7 +297,12 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
     if (targetShifted)
     {
         _lastTargetPosition = target->GetPosition();
-        if (owner->HasUnitState(UNIT_STATE_FOLLOW_MOVE) || !PositionOkay(owner, target, range + FOLLOW_RANGE_TOLERANCE))
+        // The +FOLLOW_RANGE_TOLERANCE hysteresis must not reach formation pets: their arrival test measures
+        // the distance to the slot point, and inflating the range shifts that point a yard outward - the pet
+        // settles at the true slot and then counts as in-position over a dead zone of a yard or more, which
+        // is exactly the "nothing happens until the leader gets some distance away" behavior.
+        if (owner->HasUnitState(UNIT_STATE_FOLLOW_MOVE) || !PositionOkay(owner, target,
+            range + (IsExactFormationFollower(owner, target) ? 0.0f : FOLLOW_RANGE_TOLERANCE)))
         {
             if (!_path)
                 _path = std::make_unique<PathGenerator>(owner);
