@@ -264,33 +264,13 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
         // While the leader moves, in-position is the cruising state, not a reason to stop; the repath
         // logic owns corrections. Settle only once the leader is stationary.
         bool const settleBlocked = IsExactFormationFollower(owner, target) && (target->isMoving() || !owner->movespline->Finalized());
-        // TEMP DIAGNOSTIC: when the facing-relevant scenario holds (formation pet, leader stationary, spline
-        // finalized, facing not yet done) log which gate blocks the settle, once a second.
-        if (IsExactFormationFollower(owner, target) && !target->isMoving() && owner->movespline->Finalized() && !_settleFacingDone)
-        {
-            uint32 const nowMs = GameTime::GetGameTimeMS();
-            if (nowMs - _settleDiagMs > 1000)
-            {
-                _settleDiagMs = nowMs;
-                TC_LOG_ERROR("pets.follow", "settle-diag: posOk={} inform={} restMs={} followMove={}",
-                    PositionOkay(owner, target, range, _angle), HasFlag(MOVEMENTGENERATOR_FLAG_INFORM_ENABLED),
-                    nowMs - _petRestMs, owner->HasUnitState(UNIT_STATE_FOLLOW_MOVE));
-            }
-        }
         if (!settleBlocked && HasFlag(MOVEMENTGENERATOR_FLAG_INFORM_ENABLED) && PositionOkay(owner, target, range, _angle))
         {
             RemoveFlag(MOVEMENTGENERATOR_FLAG_INFORM_ENABLED);
             _path = nullptr;
             owner->StopMoving();
             _lastTargetPosition.reset();
-            // Theory under test: the turn is dropped when it arrives before the client has visually settled
-            // the unit at its waypoint. Require a beat of continuous rest after spline finalization first.
-            if (IsExactFormationFollower(owner, target) && !_settleFacingDone &&
-                GameTime::GetGameTimeMS() - _petRestMs >= 300)
-            {
-                owner->SetFacingTo(target->GetOrientation());    // settled pets take the leader's facing, as on live
-                _settleFacingDone = true;    // once per settle: the branch re-fires every check interval otherwise
-            }
+
             DoMovementInform(owner, target);
             return true;
         }
@@ -302,6 +282,17 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
         _path = nullptr;
         owner->ClearUnitState(UNIT_STATE_FOLLOW_MOVE);
         DoMovementInform(owner, target);
+    }
+
+    // Formation-pet settle facing: independent of the inform flag, which the spline-finalization block
+    // clears before the settle check can use it - whether facing fired at all was a tick-ordering race
+    // (the hit-and-miss). Position + continuous rest is the whole condition.
+    if (IsExactFormationFollower(owner, target) && !target->isMoving() && owner->movespline->Finalized() &&
+        !_settleFacingDone && PositionOkay(owner, target, range, _angle) &&
+        GameTime::GetGameTimeMS() - _petRestMs >= 300)
+    {
+        owner->SetFacingTo(target->GetOrientation());    // settled pets take the leader's facing, as on live
+        _settleFacingDone = true;
     }
 
     // Player-side followers: while a follow spline is still in flight, do not re-path for every
