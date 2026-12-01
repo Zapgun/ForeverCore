@@ -354,55 +354,56 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
 
             bool const formationPet = IsExactFormationFollower(owner, target);
 
-            bool success = true;
-            if (!formationPet)
+            bool success = _path->CalculatePath(x, y, z, allowShortcut);
+            if ((!success || (_path->GetPathType() & PATHFIND_NOPATH)) && predicted)
             {
+                // A straight prediction can cut across a corner or end a yard inside geometry. Keep
+                // the follow alive with the unpredicated anchor; the next launch estimates again.
+                x = baseX;
+                y = baseY;
+                z = baseZ;
                 success = _path->CalculatePath(x, y, z, allowShortcut);
-                if ((!success || (_path->GetPathType() & PATHFIND_NOPATH)) && predicted)
-                {
-                    // A straight prediction can cut across a corner or end a yard inside geometry. Keep
-                    // the follow alive with the unpredicated anchor; the next launch estimates again.
-                    x = baseX;
-                    y = baseY;
-                    z = baseZ;
-                    success = _path->CalculatePath(x, y, z, allowShortcut);
-                    predicted = false;
-                    predictedRepathDist = 0.0f;
-                }
-                if (!success || (_path->GetPathType() & PATHFIND_NOPATH))
-                {
-                    owner->StopMoving();
-                    return true;
-                }
+                predicted = false;
+                predictedRepathDist = 0.0f;
+            }
+            if (!success || (_path->GetPathType() & PATHFIND_NOPATH))
+            {
+                owner->StopMoving();
+                return true;
             }
 
             owner->AddUnitState(UNIT_STATE_FOLLOW_MOVE);
             AddFlag(MOVEMENTGENERATOR_FLAG_INFORM_ENABLED);
 
             Movement::MoveSplineInit init(owner);
+            init.MovebyPath(_path->GetPath());
             if (formationPet)
             {
-                // Official-model pet follow (capture, build 71139): a straight spline to the target point -
-                // no navmesh, the Steering flag lets the client handle terrain and obstacles (pets come
-                // straight down cliffs and through crowds there) - with the speed encoded through the spline
-                // duration. Official MoveTime clusters at ~1079 ms while repath gaps run 300-850 ms, so a
-                // spline is always replaced mid-flight and never completes: the client stays in its blending
-                // state and the run animation never restarts. Speed falls out of the constant duration:
-                // floored at the owner's speed in formation, scaling up with distance behind, capped.
-                init.MoveTo(x, y, z, false);
+                // Speed encoded through the spline duration, per the official capture (build 71139): MoveTime
+                // clusters at ~1079 ms while repath gaps run 300-850 ms, so splines are always replaced
+                // mid-flight and never complete - the client stays in its blending state and the locomotion
+                // animation never restarts. Speed falls out of the duration: floored at the leader's speed in
+                // formation, scaling with the length of the path back, capped at 2.6x (~24 y/s in the capture).
                 bool const walking = !_ignoreTargetWalk && target->IsWalking();
                 float const baseSpeed = owner->GetSpeed(walking ? MOVE_WALK : MOVE_RUN);
-                float const dist = owner->GetExactDist(x, y, z);
-                init.SetVelocity(std::clamp(dist / FORMATION_SPLINE_SECONDS, baseSpeed, baseSpeed * FORMATION_MAX_SPEED_MULT));
+                auto pathPoints = _path->GetPath();
+                float pathLen = 0.0f;
+                if (!pathPoints.empty())
+                {
+                    float px = owner->GetPositionX(), py = owner->GetPositionY(), pz = owner->GetPositionZ();
+                    for (auto const& point : pathPoints)
+                    {
+                        float const dx = point.x - px, dy = point.y - py, dz = point.z - pz;
+                        pathLen += std::sqrt(dx * dx + dy * dy + dz * dz);
+                        px = point.x; py = point.y; pz = point.z;
+                    }
+                }
+                init.SetVelocity(std::clamp(pathLen / FORMATION_SPLINE_SECONDS, baseSpeed, baseSpeed * FORMATION_MAX_SPEED_MULT));
             }
             else
-            {
-                init.MovebyPath(_path->GetPath());
-            }
+                init.SetFacing(target->GetOrientation());
             if (!_ignoreTargetWalk)
                 init.SetWalk(target->IsWalking());
-            if (!formationPet)
-                init.SetFacing(target->GetOrientation());
             if (init.Launch() > 0)
             {
                 _lastLaunchMs = GameTime::GetGameTimeMS();
