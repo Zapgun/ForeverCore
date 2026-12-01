@@ -264,6 +264,19 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
         // While the leader moves, in-position is the cruising state, not a reason to stop; the repath
         // logic owns corrections. Settle only once the leader is stationary.
         bool const settleBlocked = IsExactFormationFollower(owner, target) && (target->isMoving() || !owner->movespline->Finalized());
+        // TEMP DIAGNOSTIC: when the facing-relevant scenario holds (formation pet, leader stationary, spline
+        // finalized, facing not yet done) log which gate blocks the settle, once a second.
+        if (IsExactFormationFollower(owner, target) && !target->isMoving() && owner->movespline->Finalized() && !_settleFacingDone)
+        {
+            uint32 const nowMs = GameTime::GetGameTimeMS();
+            if (nowMs - _settleDiagMs > 1000)
+            {
+                _settleDiagMs = nowMs;
+                TC_LOG_ERROR("pets.follow", "settle-diag: posOk={} inform={} restMs={} followMove={}",
+                    PositionOkay(owner, target, range, _angle), HasFlag(MOVEMENTGENERATOR_FLAG_INFORM_ENABLED),
+                    nowMs - _petRestMs, owner->HasUnitState(UNIT_STATE_FOLLOW_MOVE));
+            }
+        }
         if (!settleBlocked && HasFlag(MOVEMENTGENERATOR_FLAG_INFORM_ENABLED) && PositionOkay(owner, target, range, _angle))
         {
             RemoveFlag(MOVEMENTGENERATOR_FLAG_INFORM_ENABLED);
