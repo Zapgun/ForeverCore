@@ -149,6 +149,11 @@ static bool IsExactFormationFollower(Unit* owner, Unit const* target)
 // Arrival tolerance to the exact formation slot. Vanilla pets realign on even small leader movement,
 // so this is deliberately tight: at ~4 y out, 0.5 y of slot error is visible.
 static constexpr float FORMATION_ARRIVE_DIST = 0.5f;
+// Official follow splines cluster at a ~1079 ms MoveTime (capture, build 71139): speed is encoded through
+// the spline duration, and the duration outlasts the 300-850 ms repath gap so splines never complete.
+static constexpr float FORMATION_SPLINE_SECONDS = 1.079f;
+// Fastest a formation pet may run as a multiple of the leader's speed: the capture tops out ~24 y/s.
+static constexpr float FORMATION_MAX_SPEED_MULT = 2.6f;
 
 static bool PositionOkay(Unit* owner, Unit* target, float range, Optional<ChaseAngle> angle = {})
 {
@@ -347,32 +352,57 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
                     allowShortcut = true;
             }
 
-            bool success = _path->CalculatePath(x, y, z, allowShortcut);
-            if ((!success || (_path->GetPathType() & PATHFIND_NOPATH)) && predicted)
+            bool const formationPet = IsExactFormationFollower(owner, target);
+
+            bool success = true;
+            if (!formationPet)
             {
-                // A straight prediction can cut across a corner or end a yard inside geometry. Keep
-                // the follow alive with the unpredicated anchor; the next launch estimates again.
-                x = baseX;
-                y = baseY;
-                z = baseZ;
                 success = _path->CalculatePath(x, y, z, allowShortcut);
-                predicted = false;
-                predictedRepathDist = 0.0f;
-            }
-            if (!success || (_path->GetPathType() & PATHFIND_NOPATH))
-            {
-                owner->StopMoving();
-                return true;
+                if ((!success || (_path->GetPathType() & PATHFIND_NOPATH)) && predicted)
+                {
+                    // A straight prediction can cut across a corner or end a yard inside geometry. Keep
+                    // the follow alive with the unpredicated anchor; the next launch estimates again.
+                    x = baseX;
+                    y = baseY;
+                    z = baseZ;
+                    success = _path->CalculatePath(x, y, z, allowShortcut);
+                    predicted = false;
+                    predictedRepathDist = 0.0f;
+                }
+                if (!success || (_path->GetPathType() & PATHFIND_NOPATH))
+                {
+                    owner->StopMoving();
+                    return true;
+                }
             }
 
             owner->AddUnitState(UNIT_STATE_FOLLOW_MOVE);
             AddFlag(MOVEMENTGENERATOR_FLAG_INFORM_ENABLED);
 
             Movement::MoveSplineInit init(owner);
-            init.MovebyPath(_path->GetPath());
+            if (formationPet)
+            {
+                // Official-model pet follow (capture, build 71139): a straight spline to the target point -
+                // no navmesh, the Steering flag lets the client handle terrain and obstacles (pets come
+                // straight down cliffs and through crowds there) - with the speed encoded through the spline
+                // duration. Official MoveTime clusters at ~1079 ms while repath gaps run 300-850 ms, so a
+                // spline is always replaced mid-flight and never completes: the client stays in its blending
+                // state and the run animation never restarts. Speed falls out of the constant duration:
+                // floored at the owner's speed in formation, scaling up with distance behind, capped.
+                init.MoveTo(x, y, z, false);
+                bool const walking = !_ignoreTargetWalk && target->IsWalking();
+                float const baseSpeed = owner->GetSpeed(walking ? MOVE_WALK : MOVE_RUN);
+                float const dist = owner->GetExactDist(x, y, z);
+                init.SetVelocity(std::clamp(dist / FORMATION_SPLINE_SECONDS, baseSpeed, baseSpeed * FORMATION_MAX_SPEED_MULT));
+            }
+            else
+            {
+                init.MovebyPath(_path->GetPath());
+            }
             if (!_ignoreTargetWalk)
                 init.SetWalk(target->IsWalking());
-            init.SetFacing(target->GetOrientation());
+            if (!formationPet)
+                init.SetFacing(target->GetOrientation());
             if (init.Launch() > 0)
             {
                 _lastLaunchMs = GameTime::GetGameTimeMS();
