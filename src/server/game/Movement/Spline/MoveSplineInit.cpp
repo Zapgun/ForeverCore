@@ -37,6 +37,19 @@ namespace Movement
         {
             return unit->IsPlayer() || unit->GetCharmerOrOwnerGUID().IsPlayer();
         }
+
+        // Slack added to a spline's declared duration for the client's own clock (frame quantization, heartbeat slop).
+        // The packet's Elapsed field already absorbs network latency, so the client-side end of a spline is very close
+        // to launch time + duration; this only covers playback timing noise. FollowMovementGenerator waits the same
+        // interval before a drift re-path (FOLLOW_BOT_SETTLE_TAIL_MS).
+        constexpr uint32 MERGE_DANGER_TAIL_MS = 400;
+
+        // Per player-side unit: getMSTime() at which the client is believed to have finished the last spline we sent
+        // (launch + duration + tail). A new spline landing inside the window could still meet the old one on the
+        // client and be merged into it (the assert below); a spline landing past it meets an idle client and needs
+        // no stop at all. thread_local like the callers: a unit is updated by one map thread at a time; a stale
+        // entry left by another thread only costs an extra stop packet.
+        thread_local std::unordered_map<uint64, uint32> s_mergeDangerUntilMs;
     }
 
     // Transforms coordinates from global to transport offsets
@@ -215,22 +228,19 @@ namespace Movement
         // client otherwise merges the new path into the one running and asserts when the merged path does not fit
         // (Unit_C.cpp(9651) "count(18) index(7) ... mergePathResult(12) splineFlags(00200000)", WSG start room 2026-10-08, with the
         // Steering flags already off). After the stop the new spline starts on an idle unit and there is nothing to merge.
-        // The server finishes a spline before the client does (latency, and the client interpolates against its own clock), so
-        // "not finalized" misses the common case: the third WSG crash had the unit at the same spot with a 76-point merged path although
-        // this stop was already there. A player unit that got a spline in the last 3 s is stopped on the client as well. The map is
-        // thread_local (a unit is updated by one map thread at a time; a stale entry on another thread only costs an extra stop).
+        // The window is launch + declared duration + slack, not a flat timer: the client runs a spline for its
+        // Duration from the Elapsed it was sent, so it is out of the merge once that much time has passed — and a
+        // re-path then needs no stop, which is what used to restart the walk animation on every follow step. Long
+        // paths (the actual crash shape: a 76-point merged path on a unit at a standstill) keep a proportionally
+        // long window. A stop expires the entry: the client it leaves behind is already idle.
         if (PlayerSideUnit(unit))
         {
-            thread_local std::unordered_map<uint64, uint32> s_lastSplineMs;
             uint32 const nowMs = getMSTime();
-            uint32& last = s_lastSplineMs[unit->GetGUID().GetCounter()];
-            // A pet re-paths every follow step: its window is shorter so it does not stop and start continuously.
-            bool const recent = last != 0 && (nowMs - last) < (unit->IsPlayer() ? 3000u : 1000u);
-            if (!move_spline.Finalized() || recent)
+            uint32 const dangerUntil = s_mergeDangerUntilMs[unit->GetGUID().GetCounter()];
+            if (!move_spline.Finalized() || (dangerUntil && int32(nowMs - dangerUntil) < 0))
                 MoveSplineInit(unit).Stop(true);
-            last = nowMs;
-            if (s_lastSplineMs.size() > 8192)
-                s_lastSplineMs.clear();
+            if (s_mergeDangerUntilMs.size() > 8192)
+                s_mergeDangerUntilMs.clear();
         }
 
         unit->m_movementInfo.SetMovementFlags(moveFlags);
@@ -247,6 +257,10 @@ namespace Movement
         }
 
         unit->SendMessageToSet(packet.Write(), true);
+
+        if (PlayerSideUnit(unit))
+            s_mergeDangerUntilMs[unit->GetGUID().GetCounter()] =
+                getMSTime() + uint32(move_spline.Duration()) + MERGE_DANGER_TAIL_MS;
 
         return move_spline.Duration();
     }
@@ -301,6 +315,10 @@ namespace Movement
         }
 
         unit->SendMessageToSet(packet.Write(), true);
+
+        // The stopped client has nothing left to merge: close the window so the next spline launches clean.
+        if (PlayerSideUnit(unit))
+            s_mergeDangerUntilMs[unit->GetGUID().GetCounter()] = getMSTime();
     }
 
     MoveSplineInit::MoveSplineInit(Unit* m) : unit(m)

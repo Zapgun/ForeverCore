@@ -39,6 +39,10 @@ static constexpr float FOLLOW_BOT_PREDICTION_ERROR_DIST = 2.5f;
 static constexpr float FOLLOW_BOT_PREDICT_DISTANCE = 7.0f;
 static constexpr float FOLLOW_BOT_PREDICT_MIN_SECONDS = 0.75f;
 static constexpr float FOLLOW_BOT_PREDICT_MAX_SECONDS = 1.4f;
+// Hold a low-value re-path until this long after the running spline's declared duration has elapsed.
+// Same slack as MoveSplineInit's MERGE_DANGER_TAIL_MS plus one update tick: past it the next launch
+// needs no stop packet, so the walk animation keeps cycling instead of restarting mid-stride.
+static constexpr uint32 FOLLOW_BOT_SETTLE_TAIL_MS = 500;
 
 static float MovementDirectionOffset(uint64 directionFlags)
 {
@@ -154,6 +158,7 @@ bool FollowMovementGenerator::Initialize(Unit* owner)
     _path = nullptr;
     _lastTargetPosition.reset();
     _lastLaunchMs = 0;
+    _lastSplineSettleMs = 0;
     _targetVelocityX = _targetVelocityY = _targetVelocityZ = 0.0f;
     _predictedRepathDist = 0.0f;
     // Pets and guardians of a player are throttled too: MoveSplineInit sends them the same stop packet before every new spline
@@ -199,6 +204,7 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
         _path = nullptr;
         owner->StopMoving();
         _lastTargetPosition.reset();
+        _lastSplineSettleMs = 0;
         return true;
     }
 
@@ -253,12 +259,22 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
         }
 
         float const repathDist = hasVelocity ? _predictedRepathDist : FOLLOW_BOT_REPATH_DIST;
-        if (!predictionWrong && _lastTargetPosition->GetExactDistSq(target->GetPosition()) < repathDist * repathDist)
+        if (predictionWrong)
+            _lastSplineSettleMs = 0;    // the prediction this spline was built on is dead — re-path at once
+        else if (_lastTargetPosition->GetExactDistSq(target->GetPosition()) < repathDist * repathDist)
             return true;
     }
 
     if (!_lastTargetPosition || _lastTargetPosition->GetExactDistSq(target->GetPosition()) > 0.0f)
     {
+        // A re-path while the client may still be running the previous spline is preceded by a stop
+        // packet that restarts the walk animation. Hold it until the merge window (launch + duration
+        // + slack) has closed so the launch lands on an idle client; a leader that actually diverged
+        // from prediction zeroed the settle time above and re-paths immediately, stop and all. The
+        // hold must run before _lastTargetPosition is updated: that position is the prediction base.
+        if (_throttleRepath && _lastSplineSettleMs && int32(GameTime::GetGameTimeMS() - _lastSplineSettleMs) < 0)
+            return true;
+
         _lastTargetPosition = target->GetPosition();
         if (owner->HasUnitState(UNIT_STATE_FOLLOW_MOVE) || !PositionOkay(owner, target, range + FOLLOW_RANGE_TOLERANCE))
         {
@@ -337,9 +353,11 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             if (!_ignoreTargetWalk)
                 init.SetWalk(target->IsWalking());
             init.SetFacing(target->GetOrientation());
-            if (init.Launch() > 0)
+            int32 const splineDurationMs = init.Launch();
+            if (splineDurationMs > 0)
             {
                 _lastLaunchMs = GameTime::GetGameTimeMS();
+                _lastSplineSettleMs = _lastLaunchMs + uint32(splineDurationMs) + FOLLOW_BOT_SETTLE_TAIL_MS;
                 _targetVelocityX = predicted ? velocityX : 0.0f;
                 _targetVelocityY = predicted ? velocityY : 0.0f;
                 _targetVelocityZ = predicted ? velocityZ : 0.0f;
@@ -348,6 +366,7 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             else
             {
                 _lastLaunchMs = 0;
+                _lastSplineSettleMs = 0;
                 _targetVelocityX = _targetVelocityY = _targetVelocityZ = 0.0f;
                 _predictedRepathDist = 0.0f;
             }
