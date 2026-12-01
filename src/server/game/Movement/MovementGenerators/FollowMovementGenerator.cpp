@@ -270,7 +270,10 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             _path = nullptr;
             owner->StopMoving();
             _lastTargetPosition.reset();
-            if (IsExactFormationFollower(owner, target) && !_settleFacingDone)
+            // Theory under test: the turn is dropped when it arrives before the client has visually settled
+            // the unit at its waypoint. Require a beat of continuous rest after spline finalization first.
+            if (IsExactFormationFollower(owner, target) && !_settleFacingDone &&
+                GameTime::GetGameTimeMS() - _petRestMs >= 300)
             {
                 owner->SetFacingTo(target->GetOrientation());    // settled pets take the leader's facing, as on live
                 _settleFacingDone = true;    // once per settle: the branch re-fires every check interval otherwise
