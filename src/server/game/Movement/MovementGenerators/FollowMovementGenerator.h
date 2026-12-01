@@ -64,6 +64,7 @@ class FollowMovementGenerator : public MovementGenerator, public AbstractFollowe
         uint32 _lastLaunchMs = 0;
         uint32 _targetLastMoveMs = 0;
         uint32 _petRestMs = 0;
+        bool _settleFacingDone = false;
         float _aimVelX = 0.0f;
         float _aimVelY = 0.0f;
         float _aimVelZ = 0.0f;

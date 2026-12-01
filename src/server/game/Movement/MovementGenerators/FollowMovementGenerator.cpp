@@ -270,8 +270,11 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             _path = nullptr;
             owner->StopMoving();
             _lastTargetPosition.reset();
-            if (IsExactFormationFollower(owner, target))
+            if (IsExactFormationFollower(owner, target) && !_settleFacingDone)
+            {
                 owner->SetFacingTo(target->GetOrientation());    // settled pets take the leader's facing, as on live
+                _settleFacingDone = true;    // once per settle: the branch re-fires every check interval otherwise
+            }
             DoMovementInform(owner, target);
             return true;
         }
@@ -515,6 +518,7 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
                 init.SetWalk(target->IsWalking());
             if (init.Launch() > 0)
             {
+                _settleFacingDone = false;
                 _lastLaunchMs = GameTime::GetGameTimeMS();
                 _targetVelocityX = predicted ? velocityX : 0.0f;
                 _targetVelocityY = predicted ? velocityY : 0.0f;
