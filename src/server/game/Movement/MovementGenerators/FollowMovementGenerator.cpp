@@ -146,21 +146,26 @@ static bool IsExactFormationFollower(Unit* owner, Unit const* target)
     return pet && target && pet->GetOwnerGUID() == target->GetGUID();
 }
 
-// Tight arrival tolerance for formation pets: 5 degrees is ~0.35 y of arc at 4 y out, visually dead beside.
-static constexpr float FORMATION_ARRIVE_TOLERANCE = static_cast<float>(M_PI) / 36.0f;
+// Arrival tolerance to the exact formation slot. Vanilla pets realign on even small leader movement,
+// so this is deliberately tight: at ~4 y out, 0.5 y of slot error is visible.
+static constexpr float FORMATION_ARRIVE_DIST = 0.5f;
 
 static bool PositionOkay(Unit* owner, Unit* target, float range, Optional<ChaseAngle> angle = {})
 {
+    if (angle && IsExactFormationFollower(owner, target))
+    {
+        // Lockstep formation: measure the distance to the exact slot point rather than a radius around the
+        // leader. The radius test let the leader move several yards before the pet reacted at all; the slot
+        // test breaks position on any leader movement bigger than the tolerance, and subsumes the angle check.
+        float slotX, slotY, slotZ;
+        target->GetNearPoint(owner, slotX, slotY, slotZ, range, target->ToAbsoluteAngle(angle->RelativeAngle));
+        return owner->GetExactDist2dSq(slotX, slotY) < FORMATION_ARRIVE_DIST * FORMATION_ARRIVE_DIST;
+    }
+
     if (!owner->IsInDist(target, owner->GetCombatReach() + target->GetCombatReach() + range))
         return false;
 
-    if (!angle)
-        return true;
-
-    if (IsExactFormationFollower(owner, target))
-        return ChaseAngle(angle->RelativeAngle, FORMATION_ARRIVE_TOLERANCE).IsAngleOkay(target->GetRelativeAngle(owner));
-
-    return angle->IsAngleOkay(target->GetRelativeAngle(owner));
+    return !angle || angle->IsAngleOkay(target->GetRelativeAngle(owner));
 }
 
 bool FollowMovementGenerator::Initialize(Unit* owner)
@@ -276,7 +281,15 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             return true;
     }
 
-    if (!_lastTargetPosition || _lastTargetPosition->GetExactDistSq(target->GetPosition()) > 0.0f)
+    bool targetShifted = !_lastTargetPosition || _lastTargetPosition->GetExactDistSq(target->GetPosition()) > 0.0f;
+    if (!targetShifted && _lastTargetPosition && IsExactFormationFollower(owner, target))
+    {
+        // Turning in place moves the flank slot sideways just as stepping does; vanilla pets realign either way.
+        float const turn = std::fabs(Position::NormalizeOrientation(target->GetOrientation() - _lastTargetPosition->GetOrientation()));
+        targetShifted = turn > 0.05f;
+    }
+
+    if (targetShifted)
     {
         _lastTargetPosition = target->GetPosition();
         if (owner->HasUnitState(UNIT_STATE_FOLLOW_MOVE) || !PositionOkay(owner, target, range + FOLLOW_RANGE_TOLERANCE))
