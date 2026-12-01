@@ -382,11 +382,17 @@ void WorldSession::HandleCancelChanneling(WorldPackets::Spells::CancelChannellin
     if (spellInfo->HasAttribute(SPELL_ATTR0_NO_AURA_CANCEL))
         return;
 
-    Spell* spell = mover->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
-    if (!spell || spell->GetSpellInfo()->Id != spellInfo->Id)
-        return;
-
-    mover->InterruptSpell(CURRENT_CHANNELED_SPELL);
+    // While possessing (Eyes of the Beast, Mind Control) the mover is the controlled unit, but the channel being
+    // canceled belongs to the possessing player - checking only the mover silently dropped ESC cancellation there.
+    for (Unit* channeler : { mover, static_cast<Unit*>(_player) })
+    {
+        Spell* spell = channeler->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        if (spell && spell->GetSpellInfo()->Id == spellInfo->Id)
+        {
+            channeler->InterruptSpell(CURRENT_CHANNELED_SPELL);
+            return;
+        }
+    }
 }
 
 void WorldSession::HandleSetEmpowerMinHoldStagePercent(WorldPackets::Spells::SetEmpowerMinHoldStagePercent const& setEmpowerMinHoldStagePercent)
