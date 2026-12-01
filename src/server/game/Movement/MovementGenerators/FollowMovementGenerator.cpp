@@ -358,12 +358,12 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
                 float const targetSpeed = std::sqrt(velocityX * velocityX + velocityY * velocityY + velocityZ * velocityZ);
                 if (targetSpeed > 0.1f)
                 {
-                    // Formation pets aim far ahead (~14 y): in-formation speed is locked to the leader's by
-                    // physics, so spline duration is pathLen/leaderSpeed - only a long path yields a long
-                    // spline. The repath hold is decoupled and stays short (~0.45 s, inside the official
-                    // 300-850 ms band) so the replacement always lands mid-flight, never at completion.
-                    float const predictDist = formationPet ? 14.0f : FOLLOW_BOT_PREDICT_DISTANCE;
-                    float const maxSeconds = formationPet ? 2.0f : FOLLOW_BOT_PREDICT_MAX_SECONDS;
+                    // Formation pets aim at the officially measured lead (~7 y ahead of the leader): the
+                    // overshoot when the leader stops is genuine live behavior, confirmed both in the
+                    // capture geometry and in-game. The repath hold is decoupled and short (~0.45 s, inside
+                    // the official 300-850 ms band) so replacements always land mid-flight.
+                    float const predictDist = formationPet ? 7.0f : FOLLOW_BOT_PREDICT_DISTANCE;
+                    float const maxSeconds = formationPet ? 1.2f : FOLLOW_BOT_PREDICT_MAX_SECONDS;
                     float const aheadSeconds = std::clamp(predictDist / targetSpeed,
                         FOLLOW_BOT_PREDICT_MIN_SECONDS, maxSeconds);
                     x += velocityX * aheadSeconds;
@@ -426,11 +426,12 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
                         px = point.x; py = point.y; pz = point.z;
                     }
                 }
-                // Floor at the leader's speed only while the leader is moving (pace-keeping on runs). When
-                // settling there is no floor: short corrections stretch over the full ~1079 ms at low speed,
-                // so they never complete early - no completion boundary, no positional snap at the slot.
-                float const floorSpeed = target->isMoving() ? baseSpeed : 0.1f;
-                init.SetVelocity(std::clamp(pathLen / FORMATION_SPLINE_SECONDS, floorSpeed, baseSpeed * FORMATION_MAX_SPEED_MULT));
+                // No floor, ever: with velocity purely pathLen/duration the spline ALWAYS runs exactly
+                // FORMATION_SPLINE_SECONDS, so it can never complete early. Pace-keeping needs no floor either -
+                // in formation the computed speed comes out below the leader's, the pet drifts back slightly,
+                // the path lengthens and the speed rises: a self-stabilizing trailing equilibrium, matching
+                // what the capture shows on live.
+                init.SetVelocity(std::clamp(pathLen / FORMATION_SPLINE_SECONDS, 0.1f, baseSpeed * FORMATION_MAX_SPEED_MULT));
                 // Official sets this unverified bit on virtually every spline (capture: 0x91200000). It is the one
                 // remaining wire difference from our pet splines - a candidate for the client's seamless-continuation
                 // hint, i.e. blend the replacement instead of restarting the locomotion animation.
