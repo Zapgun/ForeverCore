@@ -35,7 +35,6 @@
 static constexpr float FOLLOW_BOT_REPATH_DIST = 2.5f;
 // With a velocity estimate the next spline is aimed ahead of the leader instead; keep it unless
 // the leader has gone past the lookahead or is no longer where the estimate put it.
-static constexpr float FOLLOW_BOT_PREDICTION_ERROR_DIST = 2.5f;
 static constexpr float FOLLOW_BOT_PREDICT_DISTANCE = 7.0f;
 static constexpr float FOLLOW_BOT_PREDICT_MIN_SECONDS = 0.75f;
 static constexpr float FOLLOW_BOT_PREDICT_MAX_SECONDS = 1.4f;
@@ -305,14 +304,27 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             _targetVelocityX * _targetVelocityX + _targetVelocityY * _targetVelocityY + _targetVelocityZ * _targetVelocityZ > 0.01f;
         if (hasVelocity && _lastLaunchMs)
         {
-            float const elapsedSeconds = float(GameTime::GetGameTimeMS() - _lastLaunchMs) / 1000.0f;
-            float const expectedX = _lastTargetPosition->GetPositionX() + _targetVelocityX * elapsedSeconds;
-            float const expectedY = _lastTargetPosition->GetPositionY() + _targetVelocityY * elapsedSeconds;
-            float const errorX = target->GetPositionX() - expectedX;
-            float const errorY = target->GetPositionY() - expectedY;
-            // Use horizontal error only: ground terrain makes the exact Z prediction diverge even
-            // when the leader is still moving in the predicted direction.
-            predictionWrong = errorX * errorX + errorY * errorY >= FOLLOW_BOT_PREDICTION_ERROR_DIST * FOLLOW_BOT_PREDICTION_ERROR_DIST;
+            // A player-authored target quantizes position into packet-sized steps (a yard or more at run
+            // speed), so a positional error check false-trips constantly even when the prediction is good -
+            // that false-tripping is the bot follow stutter (every repath is a hard stop+restart for
+            // player-type movers). Direction is the robust discriminator: a leader still moving the
+            // predicted way re-estimates to nearly the same velocity regardless of position staleness.
+            float curVelX = 0.0f, curVelY = 0.0f, curVelZ = 0.0f;
+            if (EstimateTargetVelocity(target, curVelX, curVelY, curVelZ))
+            {
+                float const launchLen = std::sqrt(_targetVelocityX * _targetVelocityX + _targetVelocityY * _targetVelocityY);
+                float const curLen = std::sqrt(curVelX * curVelX + curVelY * curVelY);
+                if (launchLen > 0.1f && curLen > 0.1f)
+                {
+                    float const cosAngle = (_targetVelocityX * curVelX + _targetVelocityY * curVelY) / (launchLen * curLen);
+                    predictionWrong = cosAngle < 0.9f;    // ~25 degrees of divergence invalidates the aim
+                    // a large speed change without stopping invalidates the lookahead timing as well
+                    if (!predictionWrong && (curLen < launchLen * 0.5f || curLen > launchLen * 2.0f))
+                        predictionWrong = true;
+                }
+            }
+            else
+                predictionWrong = true;    // no longer moving: the led target is wrong by the whole lead
         }
 
         float const repathDist = hasVelocity ? _predictedRepathDist : FOLLOW_BOT_REPATH_DIST;
