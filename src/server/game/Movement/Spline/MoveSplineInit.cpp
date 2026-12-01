@@ -40,8 +40,9 @@ namespace Movement
 
         // Slack added to a spline's declared duration for the client's own clock (frame quantization, heartbeat slop).
         // The packet's Elapsed field already absorbs network latency, so the client-side end of a spline is very close
-        // to launch time + duration; this only covers playback timing noise. FollowMovementGenerator waits the same
-        // interval before a drift re-path (FOLLOW_BOT_SETTLE_TAIL_MS).
+        // to launch time + duration; this only covers playback timing noise. FollowMovementGenerator releases its
+        // held re-paths just past a spline's end (FOLLOW_BOT_SETTLE_TAIL_MS), inside this window on purpose: they
+        // still get the protective stop, but it lands on a unit that just finished walking rather than mid-stride.
         constexpr uint32 MERGE_DANGER_TAIL_MS = 400;
 
         // Per player-side unit: getMSTime() at which the client is believed to have finished the last spline we sent

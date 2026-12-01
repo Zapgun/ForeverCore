@@ -39,10 +39,12 @@ static constexpr float FOLLOW_BOT_PREDICTION_ERROR_DIST = 2.5f;
 static constexpr float FOLLOW_BOT_PREDICT_DISTANCE = 7.0f;
 static constexpr float FOLLOW_BOT_PREDICT_MIN_SECONDS = 0.75f;
 static constexpr float FOLLOW_BOT_PREDICT_MAX_SECONDS = 1.4f;
-// Hold a low-value re-path until this long after the running spline's declared duration has elapsed.
-// Same slack as MoveSplineInit's MERGE_DANGER_TAIL_MS plus one update tick: past it the next launch
-// needs no stop packet, so the walk animation keeps cycling instead of restarting mid-stride.
-static constexpr uint32 FOLLOW_BOT_SETTLE_TAIL_MS = 500;
+// Hold a low-value re-path until this long after the running spline's declared duration has elapsed:
+// re-paths are released just as the previous leg ends on the client, so the bot keeps stepping with
+// only a beat between legs instead of standing half the time. The launch still lands inside
+// MoveSplineInit's merge window (MERGE_DANGER_TAIL_MS) and is preceded by a stop packet — but a stop
+// on a unit that just arrived is a soft boundary, not the mid-stride snap this is avoiding.
+static constexpr uint32 FOLLOW_BOT_SETTLE_TAIL_MS = 100;
 
 static float MovementDirectionOffset(uint64 directionFlags)
 {
