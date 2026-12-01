@@ -252,7 +252,14 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
     if (_checkTimer.Passed())
     {
         _checkTimer.Reset(CHECK_INTERVAL);
-        if (HasFlag(MOVEMENTGENERATOR_FLAG_INFORM_ENABLED) && PositionOkay(owner, target, range, _angle))
+        // Formation pets: never settle mid-run. Capture analysis showed the settle branch firing every
+        // ~450ms while cruising in formation - the pet now genuinely holds the tight slot tolerance, so
+        // PositionOkay passes mid-flight, StopMoving aborts the healthy spline, the facing turn emits,
+        // and the next check relaunches movement. The move-face-move churn is the visible position jank.
+        // While the leader moves, in-position is the cruising state, not a reason to stop; the repath
+        // logic owns corrections. Settle only once the leader is stationary.
+        bool const settleBlocked = IsExactFormationFollower(owner, target) && (target->isMoving() || !owner->movespline->Finalized());
+        if (!settleBlocked && HasFlag(MOVEMENTGENERATOR_FLAG_INFORM_ENABLED) && PositionOkay(owner, target, range, _angle))
         {
             RemoveFlag(MOVEMENTGENERATOR_FLAG_INFORM_ENABLED);
             _path = nullptr;
