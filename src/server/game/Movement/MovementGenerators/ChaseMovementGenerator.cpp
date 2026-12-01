@@ -83,9 +83,10 @@ bool ChaseMovementGenerator::Initialize(Unit* owner)
 
     _path = nullptr;
     _lastTargetPosition.reset();
-    // Pets and guardians of a player are throttled too: MoveSplineInit sends them the same stop packet before every new spline
-    // (PlayerSideUnit), so a pet re-pathing on every step of a walking mob was shown sliding in its run pose, as if hovering
-    // (Karrz, Ironforge 2026-10-26: a bot hunter's wolf).
+    // Pets and guardians of a player are throttled too: the stock rule re-launches on ANY leader movement, and each relaunch used
+    // to arrive as a stop packet plus new spline on a player-owned pet (Karrz, Ironforge 2026-10-26: a bot hunter's wolf). Pet
+    // splines now merge freely on the client (official capture shows ~70% mid-flight replacement), but the throttle still keeps
+    // relaunches at follow cadence instead of one per tick and aims them ahead of the leader.
     Player const* playerOwner = owner->ToPlayer();
     _throttleRepath = (playerOwner && playerOwner->GetSession() && playerOwner->GetSession()->IsBot())
         || (!owner->IsPlayer() && owner->GetCharmerOrOwnerGUID().IsPlayer());
