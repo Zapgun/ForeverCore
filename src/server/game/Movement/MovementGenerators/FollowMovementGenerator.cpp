@@ -159,6 +159,11 @@ static constexpr bool FORMATION_DURATION_VELOCITY_ENABLED = true;
 // Formation pets settle closer than the stock combat-reach padding implies: ~2/3 of the stock distance.
 static constexpr float FORMATION_REST_DIST_MULT = 2.0f / 3.0f;
 
+// Vanilla settle dwell: when the leader stops, the pet rides out its in-flight spline, sits at the
+// overshoot point for about a second, and only then gets the reposition command. The timer filters
+// stutter-steps: move again inside the window and no reposition ever triggers.
+static constexpr uint32 FORMATION_SETTLE_DWELL_MS = 1000;
+
 // The follow range passed to GetNearPoint for a formation pet: scales the whole settle distance
 // (combat reaches + follow range) down, not just the range component.
 static float FormationSlotRange(Unit const* owner, Unit const* target, float range)
@@ -307,6 +312,9 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             return true;
     }
 
+    if (target->isMoving())
+        _targetLastMoveMs = GameTime::GetGameTimeMS();
+
     bool targetShifted = !_lastTargetPosition || _lastTargetPosition->GetExactDistSq(target->GetPosition()) > 0.0f;
     if (!targetShifted && _lastTargetPosition && IsExactFormationFollower(owner, target))
     {
@@ -317,6 +325,12 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
         float const turn = std::fabs(Position::NormalizeOrientation(target->GetOrientation() - _lastTargetPosition->GetOrientation()));
         targetShifted = turn > 0.15f;
     }
+
+    // Dwell gate: a stationary-under-a-second leader is not "really standing still" yet. Return without
+    // consuming the shift so the launch fires as soon as the dwell elapses.
+    if (targetShifted && IsExactFormationFollower(owner, target) && !target->isMoving() &&
+        GameTime::GetGameTimeMS() - _targetLastMoveMs < FORMATION_SETTLE_DWELL_MS)
+        return true;
 
     if (targetShifted)
     {
