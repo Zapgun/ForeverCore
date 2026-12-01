@@ -155,7 +155,7 @@ static constexpr float FORMATION_SPLINE_SECONDS = 1.079f;
 // Fastest a formation pet may run as a multiple of the leader's speed: the capture tops out ~24 y/s.
 static constexpr float FORMATION_MAX_SPEED_MULT = 2.6f;
 // Isolation switch for the duration-encoded velocity experiment (currently off: constant unit speed).
-static constexpr bool FORMATION_DURATION_VELOCITY_ENABLED = false;
+static constexpr bool FORMATION_DURATION_VELOCITY_ENABLED = true;
 // Formation pets settle closer than the stock combat-reach padding implies: ~2/3 of the stock distance.
 static constexpr float FORMATION_REST_DIST_MULT = 2.0f / 3.0f;
 
