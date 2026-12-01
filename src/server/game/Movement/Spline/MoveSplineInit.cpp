@@ -158,7 +158,18 @@ namespace Movement
                 // facing only (MoveSpline::splineIsFacingOnly), turn, animation and transport enter/exit splines in place keep the
                 // unit's own position twice
                 if (args.facing.type != MONSTER_MOVE_NORMAL || args.turnData || args.animTier || args.flags.TransportEnter || args.flags.TransportExit)
+                {
                     args.path.push_back(args.path[0]);
+                    // A stationary facing-only spline is a pure turn: official capture packets carry flags=0 for
+                    // these. Steering/FastSteering on a zero-length path is malformed and the client discards
+                    // the packet - the pet never turns at all.
+                    if (args.facing.type != MONSTER_MOVE_NORMAL)
+                    {
+                        args.flags.Steering = false;
+                        args.flags.FastSteering = false;
+                        args.flags.CanSwim = false;
+                    }
+                }
                 else
                 {
                     // nothing to move to, end the current movement instead

@@ -332,9 +332,16 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
         GameTime::GetGameTimeMS() - _targetLastMoveMs < FORMATION_SETTLE_DWELL_MS)
         return true;
 
-    if (targetShifted)
+    // A fully stopped leader produces no shift, so shift-triggered launches can never drive the vanilla
+    // return-to-heel: once the dwell elapses, a stationary formation pet that is out of position must
+    // trigger on its own. PositionOkay inside the launch path does the actual out-of-position test.
+    bool const stationaryHeel = !targetShifted && IsExactFormationFollower(owner, target) && !target->isMoving() &&
+        _lastTargetPosition && GameTime::GetGameTimeMS() - _targetLastMoveMs >= FORMATION_SETTLE_DWELL_MS;
+
+    if (targetShifted || stationaryHeel)
     {
-        _lastTargetPosition = target->GetPosition();
+        if (targetShifted)
+            _lastTargetPosition = target->GetPosition();
         // The +FOLLOW_RANGE_TOLERANCE hysteresis must not reach formation pets: their arrival test measures
         // the distance to the slot point, and inflating the range shifts that point a yard outward - the pet
         // settles at the true slot and then counts as in-position over a dead zone of a yard or more, which
