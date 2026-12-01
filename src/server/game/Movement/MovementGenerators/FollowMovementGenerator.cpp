@@ -357,6 +357,40 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             bool predicted = false;
             if (_throttleRepath && EstimateTargetVelocity(target, velocityX, velocityY, velocityZ))
             {
+                // Low-pass the velocity estimate for formation pets: capture analysis shows our pet re-aims a
+                // median of 34deg at every ~280ms repath because positional noise in the estimate swings the
+                // 7y lead point sideways by yards, and the re-aim churn is the visible jank. EMA per repath
+                // (~450ms time constant at the typical cadence). Sharp reversals snap instead of blending so
+                // responsiveness is kept where it matters.
+                if (formationPet)
+                {
+                    float const dot = velocityX * _aimVelX + velocityY * _aimVelY;
+                    float const newLen = std::sqrt(velocityX * velocityX + velocityY * velocityY);
+                    float const oldLen = std::sqrt(_aimVelX * _aimVelX + _aimVelY * _aimVelY);
+                    bool const reversal = oldLen > 0.1f && dot < 0.0f;
+                    float constexpr alpha = 0.45f;
+                    if (reversal || oldLen <= 0.1f)
+                    {
+                        _aimVelX = velocityX;
+                        _aimVelY = velocityY;
+                        _aimVelZ = velocityZ;
+                    }
+                    else
+                    {
+                        _aimVelX = _aimVelX * (1.0f - alpha) + velocityX * alpha;
+                        _aimVelY = _aimVelY * (1.0f - alpha) + velocityY * alpha;
+                        _aimVelZ = _aimVelZ * (1.0f - alpha) + velocityZ * alpha;
+                    }
+                    // renormalize to the raw speed so the lead distance stays honest
+                    float const smLen = std::sqrt(_aimVelX * _aimVelX + _aimVelY * _aimVelY);
+                    if (smLen > 0.1f && newLen > 0.1f)
+                    {
+                        float const scale = newLen / smLen;
+                        velocityX = _aimVelX * scale;
+                        velocityY = _aimVelY * scale;
+                        velocityZ = _aimVelZ * scale;
+                    }
+                }
                 float const targetSpeed = std::sqrt(velocityX * velocityX + velocityY * velocityY + velocityZ * velocityZ);
                 if (targetSpeed > 0.1f)
                 {
@@ -406,17 +440,7 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             AddFlag(MOVEMENTGENERATOR_FLAG_INFORM_ENABLED);
 
             Movement::MoveSplineInit init(owner);
-            // DIAGNOSTIC: formation pets get straight-line splines (no navmesh path) to test whether
-            // jagged navmesh paths are the source of the visible jank. Not shippable - walls are not respected.
-            if (formationPet)
-            {
-                auto const& navPath = _path->GetPath();
-                std::vector<G3D::Vector3> straightPath(navPath.begin(), navPath.begin() + 1);
-                straightPath.push_back(*(navPath.end() - 1));
-                init.MovebyPath(straightPath);
-            }
-            else
-                init.MovebyPath(_path->GetPath());
+            init.MovebyPath(_path->GetPath());
             if (formationPet)
             {
                 // Speed encoded through the spline duration, per the official capture (build 71139): MoveTime

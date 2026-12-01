@@ -62,6 +62,9 @@ class FollowMovementGenerator : public MovementGenerator, public AbstractFollowe
         std::unique_ptr<PathGenerator> _path;
         Optional<Position> _lastTargetPosition;
         uint32 _lastLaunchMs = 0;
+        float _aimVelX = 0.0f;
+        float _aimVelY = 0.0f;
+        float _aimVelZ = 0.0f;
         float _targetVelocityX = 0.0f;
         float _targetVelocityY = 0.0f;
         float _targetVelocityZ = 0.0f;
