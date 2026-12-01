@@ -589,7 +589,9 @@ void MonsterMove::InitializeSplineData(::Movement::MoveSpline const& moveSpline)
         movementSpline.AnimTierTransition->AnimTier = AsUnderlyingType(moveSpline.anim_tier->AnimTier);
     }
 
-    movementSpline.MoveTime = moveSpline.Duration();
+    // Official facing-only packets carry MoveTime=0: the duration is meaningless with no traversal, and a
+    // nonzero value can make the client treat the packet as a movement spline rather than a pure turn.
+    movementSpline.MoveTime = moveSpline.splineIsFacingOnly ? 0 : moveSpline.Duration();
 
     if (splineFlags.Parabolic && (!moveSpline.spell_effect_extra || moveSpline.effect_start_time))
     {
