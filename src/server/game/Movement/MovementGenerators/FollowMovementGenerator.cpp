@@ -314,6 +314,9 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
 
     if (target->isMoving())
         _targetLastMoveMs = GameTime::GetGameTimeMS();
+    // The pet's own rest clock: reset continuously while a spline is in flight, freezes when it finalizes.
+    if (!owner->movespline->Finalized())
+        _petRestMs = GameTime::GetGameTimeMS();
 
     bool targetShifted = !_lastTargetPosition || _lastTargetPosition->GetExactDistSq(target->GetPosition()) > 0.0f;
     if (!targetShifted && _lastTargetPosition && IsExactFormationFollower(owner, target))
@@ -326,17 +329,20 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
         targetShifted = turn > 0.15f;
     }
 
-    // Dwell gate: a stationary-under-a-second leader is not "really standing still" yet. Return without
-    // consuming the shift so the launch fires as soon as the dwell elapses.
-    if (targetShifted && IsExactFormationFollower(owner, target) && !target->isMoving() &&
-        GameTime::GetGameTimeMS() - _targetLastMoveMs < FORMATION_SETTLE_DWELL_MS)
+    // Dwell gate: the settle clock starts at the LATER of the leader stopping and the pet reaching its
+    // final waypoint - the pet is still riding out its spline when the leader stops, and the live pause
+    // is visible AT the overshoot point. Return without consuming the shift so the launch fires as soon
+    // as the dwell elapses.
+    uint32 const dwellStart = std::max(_targetLastMoveMs, _petRestMs);
+    bool const dwellElapsed = GameTime::GetGameTimeMS() - dwellStart >= FORMATION_SETTLE_DWELL_MS;
+    if (targetShifted && IsExactFormationFollower(owner, target) && !target->isMoving() && !dwellElapsed)
         return true;
 
     // A fully stopped leader produces no shift, so shift-triggered launches can never drive the vanilla
     // return-to-heel: once the dwell elapses, a stationary formation pet that is out of position must
     // trigger on its own. PositionOkay inside the launch path does the actual out-of-position test.
     bool const stationaryHeel = !targetShifted && IsExactFormationFollower(owner, target) && !target->isMoving() &&
-        _lastTargetPosition && GameTime::GetGameTimeMS() - _targetLastMoveMs >= FORMATION_SETTLE_DWELL_MS;
+        _lastTargetPosition && dwellElapsed;
 
     if (targetShifted || stationaryHeel)
     {
