@@ -21,6 +21,7 @@
 #include "Map.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "SpellAuraDefines.h"
 #include "Vehicle.h"
 #include "VehiclePackets.h"
 
@@ -193,6 +194,20 @@ void WorldSession::HandleRequestVehicleExit(WorldPackets::Vehicle::RequestVehicl
                 TC_LOG_ERROR("network", "Player {} tried to exit vehicle, but seatflags {} (ID: {}) don't permit that.",
                     GetPlayer()->GetGUID().ToString(), vehicle->GetVehicleInfo()->SeatID[itr->first], itr->second.SeatInfo->Flags);
         }
+        return;
+    }
+
+    // The client sends the same opcode for the exit control of a possessed unit (Eyes of the Beast, Mind Control):
+    // there is no vehicle then, and without this the possession had no way out but the aura expiring.
+    for (Unit* controlled : GetPlayer()->m_Controlled)
+    {
+        if (!controlled->HasUnitFlag(UNIT_FLAG_POSSESSED))
+            continue;
+
+        controlled->RemoveAurasByType(SPELL_AURA_MOD_POSSESS_PET);
+        controlled->RemoveAurasByType(SPELL_AURA_MOD_POSSESS);
+        if (controlled->HasUnitFlag(UNIT_FLAG_POSSESSED))    // possessed without an aura (scripted)
+            controlled->RemoveCharmedBy(GetPlayer());
     }
 }
 
