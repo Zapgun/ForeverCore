@@ -348,6 +348,8 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
                 target->ToAbsoluteAngle(tAngle));
             float const baseX = x, baseY = y, baseZ = z;
 
+            bool const formationPet = IsExactFormationFollower(owner, target);
+
             float velocityX = 0.0f, velocityY = 0.0f, velocityZ = 0.0f;
             float predictedRepathDist = 0.0f;
             bool predicted = false;
@@ -356,12 +358,18 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
                 float const targetSpeed = std::sqrt(velocityX * velocityX + velocityY * velocityY + velocityZ * velocityZ);
                 if (targetSpeed > 0.1f)
                 {
-                    float const aheadSeconds = std::clamp(FOLLOW_BOT_PREDICT_DISTANCE / targetSpeed,
-                        FOLLOW_BOT_PREDICT_MIN_SECONDS, FOLLOW_BOT_PREDICT_MAX_SECONDS);
+                    // Formation pets aim far ahead (~14 y): in-formation speed is locked to the leader's by
+                    // physics, so spline duration is pathLen/leaderSpeed - only a long path yields a long
+                    // spline. The repath hold is decoupled and stays short (~0.45 s, inside the official
+                    // 300-850 ms band) so the replacement always lands mid-flight, never at completion.
+                    float const predictDist = formationPet ? 14.0f : FOLLOW_BOT_PREDICT_DISTANCE;
+                    float const maxSeconds = formationPet ? 2.0f : FOLLOW_BOT_PREDICT_MAX_SECONDS;
+                    float const aheadSeconds = std::clamp(predictDist / targetSpeed,
+                        FOLLOW_BOT_PREDICT_MIN_SECONDS, maxSeconds);
                     x += velocityX * aheadSeconds;
                     y += velocityY * aheadSeconds;
                     z += velocityZ * aheadSeconds;
-                    predictedRepathDist = targetSpeed * aheadSeconds + 1.5f;
+                    predictedRepathDist = formationPet ? targetSpeed * 0.45f : targetSpeed * aheadSeconds + 1.5f;
                     predicted = true;
                 }
             }
@@ -373,8 +381,6 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
                 if (target->GetGUID() == oPet->GetOwnerGUID())
                     allowShortcut = true;
             }
-
-            bool const formationPet = IsExactFormationFollower(owner, target);
 
             bool success = _path->CalculatePath(x, y, z, allowShortcut);
             if ((!success || (_path->GetPathType() & PATHFIND_NOPATH)) && predicted)
