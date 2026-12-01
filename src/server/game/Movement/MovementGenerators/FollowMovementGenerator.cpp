@@ -154,6 +154,16 @@ static constexpr float FORMATION_ARRIVE_DIST = 0.5f;
 static constexpr float FORMATION_SPLINE_SECONDS = 1.079f;
 // Fastest a formation pet may run as a multiple of the leader's speed: the capture tops out ~24 y/s.
 static constexpr float FORMATION_MAX_SPEED_MULT = 2.6f;
+// Formation pets settle closer than the stock combat-reach padding implies: ~2/3 of the stock distance.
+static constexpr float FORMATION_REST_DIST_MULT = 2.0f / 3.0f;
+
+// The follow range passed to GetNearPoint for a formation pet: scales the whole settle distance
+// (combat reaches + follow range) down, not just the range component.
+static float FormationSlotRange(Unit const* owner, Unit const* target, float range)
+{
+    float const padding = target->GetCombatReach() + owner->GetCombatReach();
+    return (padding + range) * FORMATION_REST_DIST_MULT - padding;
+}
 
 static bool PositionOkay(Unit* owner, Unit* target, float range, Optional<ChaseAngle> angle = {})
 {
@@ -163,7 +173,7 @@ static bool PositionOkay(Unit* owner, Unit* target, float range, Optional<ChaseA
         // leader. The radius test let the leader move several yards before the pet reacted at all; the slot
         // test breaks position on any leader movement bigger than the tolerance, and subsumes the angle check.
         float slotX, slotY, slotZ;
-        target->GetNearPoint(owner, slotX, slotY, slotZ, range, target->ToAbsoluteAngle(angle->RelativeAngle));
+        target->GetNearPoint(owner, slotX, slotY, slotZ, FormationSlotRange(owner, target, range), target->ToAbsoluteAngle(angle->RelativeAngle));
         return owner->GetExactDist2dSq(slotX, slotY) < FORMATION_ARRIVE_DIST * FORMATION_ARRIVE_DIST;
     }
 
@@ -333,7 +343,9 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
                     tAngle = _angle->LowerBound();
             }
 
-            target->GetNearPoint(owner, x, y, z, range, target->ToAbsoluteAngle(tAngle));
+            target->GetNearPoint(owner, x, y, z,
+                IsExactFormationFollower(owner, target) ? FormationSlotRange(owner, target, range) : range,
+                target->ToAbsoluteAngle(tAngle));
             float const baseX = x, baseY = y, baseZ = z;
 
             float velocityX = 0.0f, velocityY = 0.0f, velocityZ = 0.0f;
@@ -408,7 +420,11 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
                         px = point.x; py = point.y; pz = point.z;
                     }
                 }
-                init.SetVelocity(std::clamp(pathLen / FORMATION_SPLINE_SECONDS, baseSpeed, baseSpeed * FORMATION_MAX_SPEED_MULT));
+                // Floor at the leader's speed only while the leader is moving (pace-keeping on runs). When
+                // settling there is no floor: short corrections stretch over the full ~1079 ms at low speed,
+                // so they never complete early - no completion boundary, no positional snap at the slot.
+                float const floorSpeed = target->isMoving() ? baseSpeed : 0.1f;
+                init.SetVelocity(std::clamp(pathLen / FORMATION_SPLINE_SECONDS, floorSpeed, baseSpeed * FORMATION_MAX_SPEED_MULT));
                 // Official sets this unverified bit on virtually every spline (capture: 0x91200000). It is the one
                 // remaining wire difference from our pet splines - a candidate for the client's seamless-continuation
                 // hint, i.e. blend the replacement instead of restarting the locomotion animation.
