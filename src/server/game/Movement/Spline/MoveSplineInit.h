@@ -164,6 +164,12 @@ namespace Movement
 
         PointsArray& Path() { return args.path; }
 
+        /* Sets the unverified 0x80000000 spline flag. The official server sets it on virtually every
+         * monster-move spline (official-realm capture, build 71139); suspected client hint to blend a
+         * replacement spline into the in-flight one instead of restarting the locomotion animation.
+        */
+        void SetSplineContinuation() { args.flags.Unknown_0x80000000 = true; }
+
         /* Disables transport coordinate transformations for cases where raw offsets are available
         */
         void DisableTransportPathTransformations();

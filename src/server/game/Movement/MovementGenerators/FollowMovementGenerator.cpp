@@ -246,6 +246,8 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             _path = nullptr;
             owner->StopMoving();
             _lastTargetPosition.reset();
+            if (IsExactFormationFollower(owner, target))
+                owner->SetFacingTo(target->GetOrientation());    // settled pets take the leader's facing, as on live
             DoMovementInform(owner, target);
             return true;
         }
@@ -290,8 +292,11 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
     if (!targetShifted && _lastTargetPosition && IsExactFormationFollower(owner, target))
     {
         // Turning in place moves the flank slot sideways just as stepping does; vanilla pets realign either way.
+        // The threshold must move the slot by more than the 0.5 y arrival tolerance, or the trigger resets the
+        // rotation reference without a launch and cumulative rotation can never build up: ~0.15 rad is 0.6 y of
+        // arc at the 4 y slot.
         float const turn = std::fabs(Position::NormalizeOrientation(target->GetOrientation() - _lastTargetPosition->GetOrientation()));
-        targetShifted = turn > 0.05f;
+        targetShifted = turn > 0.15f;
     }
 
     if (targetShifted)
@@ -404,6 +409,10 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
                     }
                 }
                 init.SetVelocity(std::clamp(pathLen / FORMATION_SPLINE_SECONDS, baseSpeed, baseSpeed * FORMATION_MAX_SPEED_MULT));
+                // Official sets this unverified bit on virtually every spline (capture: 0x91200000). It is the one
+                // remaining wire difference from our pet splines - a candidate for the client's seamless-continuation
+                // hint, i.e. blend the replacement instead of restarting the locomotion animation.
+                init.SetSplineContinuation();
             }
             else
                 init.SetFacing(target->GetOrientation());
