@@ -384,15 +384,9 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
         _stopCorrectionDone = true;
 
     bool targetShifted = !_lastTargetPosition || _lastTargetPosition->GetExactDistSq(target->GetPosition()) > 0.0f;
-    if (!targetShifted && _lastTargetPosition && IsExactFormationFollower(owner, target))
-    {
-        // Turning in place moves the flank slot sideways just as stepping does; vanilla pets realign either way.
-        // The threshold must move the slot by more than the 0.5 y arrival tolerance, or the trigger resets the
-        // rotation reference without a launch and cumulative rotation can never build up: ~0.15 rad is 0.6 y of
-        // arc at the 4 y slot.
-        float const turn = std::fabs(Position::NormalizeOrientation(target->GetOrientation() - _lastTargetPosition->GetOrientation()));
-        targetShifted = turn > 0.15f;
-    }
+    // No turn-in-place trigger: pure rotation while stationary does not realign the pet, on either
+    // server - verified side by side on live. Orientation changes without movement do not produce
+    // follow splines in the official stream either, so this is parity, not a missing feature.
 
     // A fully stopped leader produces no shift, so shift-triggered launches can never reposition a
     // formation pet that is out of position while the leader stands still - follow began off-slot, a
