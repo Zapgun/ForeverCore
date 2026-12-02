@@ -491,7 +491,7 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
                     // the flank slot retreats as the leader moves, and only aiming ahead of it keeps the pet
                     // abreast instead of perpetually trailing. The repath hold is decoupled and short
                     // (~0.45 s, inside the official 300-850 ms band) so replacements always land mid-flight.
-                    float const predictDist = formationPet ? 8.0f : FOLLOW_BOT_PREDICT_DISTANCE;
+                    float const predictDist = formationPet ? 10.0f : FOLLOW_BOT_PREDICT_DISTANCE;
                     float const maxSeconds = formationPet ? 1.5f : FOLLOW_BOT_PREDICT_MAX_SECONDS;
                     float const aheadSeconds = std::clamp(predictDist / targetSpeed,
                         FOLLOW_BOT_PREDICT_MIN_SECONDS, maxSeconds);
