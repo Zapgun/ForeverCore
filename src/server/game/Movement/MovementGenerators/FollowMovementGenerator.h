@@ -69,6 +69,9 @@ class FollowMovementGenerator : public MovementGenerator, public AbstractFollowe
         float _aimVelX = 0.0f;
         float _aimVelY = 0.0f;
         float _aimVelZ = 0.0f;
+        float _aimOmega = 0.0f;
+        float _lastOriSample = 0.0f;
+        uint32 _lastOriSampleMs = 0;
         float _targetVelocityX = 0.0f;
         float _targetVelocityY = 0.0f;
         float _targetVelocityZ = 0.0f;

@@ -200,6 +200,8 @@ bool FollowMovementGenerator::Initialize(Unit* owner)
     _predictedRepathDist = 0.0f;
     _stopCorrectionDone = false;
     _settleFacingDone = false;
+    _aimOmega = 0.0f;
+    _lastOriSampleMs = 0;
     // Pets and guardians of a player are throttled too: the stock rule re-launches on ANY leader movement, and each relaunch used
     // to arrive as a stop packet plus new spline on a player-owned pet (Karrz, Ironforge 2026-10-26: a bot hunter's wolf). Pet
     // splines now merge freely on the client (official capture shows ~70% mid-flight replacement), but the throttle still keeps
@@ -245,6 +247,29 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
         owner->StopMoving();
         _lastTargetPosition.reset();
         return true;
+    }
+
+    // Leader angular velocity (rad/s, EMA-smoothed): orientation is exact server-side even for
+    // player-controlled units, so the turn rate is directly measurable. Drives the arc prediction
+    // in the launch path. Signed normalization is required - NormalizeOrientation wraps to [0, 2pi),
+    // which would read a clockwise turn as nearly a full circle.
+    {
+        uint32 const nowMs = GameTime::GetGameTimeMS();
+        float const ori = target->GetOrientation();
+        if (_lastOriSampleMs && nowMs > _lastOriSampleMs)
+        {
+            float const dt = (nowMs - _lastOriSampleMs) / 1000.0f;
+            if (dt > 0.02f && dt < 0.5f)
+            {
+                float dpsi = ori - _lastOriSample;
+                while (dpsi > static_cast<float>(M_PI)) dpsi -= 2.0f * static_cast<float>(M_PI);
+                while (dpsi < -static_cast<float>(M_PI)) dpsi += 2.0f * static_cast<float>(M_PI);
+                float const inst = dpsi / dt;
+                _aimOmega = _aimOmega * 0.7f + inst * 0.3f;
+            }
+        }
+        _lastOriSample = ori;
+        _lastOriSampleMs = nowMs;
     }
 
     float range = _range;
@@ -470,9 +495,37 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
                     float const maxSeconds = formationPet ? 1.5f : FOLLOW_BOT_PREDICT_MAX_SECONDS;
                     float const aheadSeconds = std::clamp(predictDist / targetSpeed,
                         FOLLOW_BOT_PREDICT_MIN_SECONDS, maxSeconds);
-                    x += velocityX * aheadSeconds;
-                    y += velocityY * aheadSeconds;
-                    z += velocityZ * aheadSeconds;
+                    if (formationPet && std::fabs(_aimOmega) > 0.05f)
+                    {
+                        // Rotation-aware aiming: predict the leader along the arc of their current turn
+                        // (exact circular chord) instead of the straight-line tangent, and rotate the
+                        // flank slot into the leader's predicted future orientation. The slot swings
+                        // toward the inside of the turn, so the pet cuts inside at constant speed
+                        // instead of being dragged around the outside - the capture's inside-aim
+                        // behavior and the live "creeps forward in a slow turn" effect. EXPERIMENTAL.
+                        float const theta = std::clamp(_aimOmega * aheadSeconds, -1.5f, 1.5f);
+                        float arcDx = velocityX * aheadSeconds;
+                        float arcDy = velocityY * aheadSeconds;
+                        if (std::fabs(theta) > 0.01f)
+                        {
+                            float const radius = targetSpeed / _aimOmega;
+                            float const h0 = std::atan2(velocityY, velocityX);
+                            arcDx = radius * (std::sin(h0 + theta) - std::sin(h0));
+                            arcDy = radius * (std::cos(h0) - std::cos(h0 + theta));
+                        }
+                        float const offX = x - target->GetPositionX();
+                        float const offY = y - target->GetPositionY();
+                        float const cosT = std::cos(theta), sinT = std::sin(theta);
+                        x = target->GetPositionX() + arcDx + offX * cosT - offY * sinT;
+                        y = target->GetPositionY() + arcDy + offX * sinT + offY * cosT;
+                        z += velocityZ * aheadSeconds;
+                    }
+                    else
+                    {
+                        x += velocityX * aheadSeconds;
+                        y += velocityY * aheadSeconds;
+                        z += velocityZ * aheadSeconds;
+                    }
                     predictedRepathDist = formationPet ? targetSpeed * 0.45f : targetSpeed * aheadSeconds + 1.5f;
                     predicted = true;
                 }
