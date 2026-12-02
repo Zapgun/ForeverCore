@@ -156,14 +156,9 @@ static constexpr float FORMATION_MAX_SPEED_MULT = 2.6f;
 // Formation pets settle closer than the stock combat-reach padding implies: ~2/3 of the stock distance.
 static constexpr float FORMATION_REST_DIST_MULT = 2.0f / 3.0f;
 
-// Vanilla settle dwell: when the leader stops, the pet rides out its in-flight spline, sits at the
-// overshoot point for about a second, and only then gets the reposition command. The timer filters
-// stutter-steps: move again inside the window and no reposition ever triggers.
-static constexpr uint32 FORMATION_SETTLE_DWELL_MS = 1000;
-
-// Delay after the leader stops before the truncation correction fires: the capture shows the corrective
-// reversal arriving a median of ~374 ms after the last forward spline. The wait also filters stutter-steps:
-// a leader who moves again inside the window never triggers the correction at all.
+// Delay after the leader stops before the stop correction fires. Small enough that the pet reads as
+// immediately responsive, long enough to filter stutter-steps: a leader who moves again inside the
+// window never triggers the correction at all.
 static constexpr uint32 FORMATION_STOP_CORRECTION_MS = 300;
 
 // The follow range passed to GetNearPoint for a formation pet: scales the whole settle distance
@@ -203,6 +198,8 @@ bool FollowMovementGenerator::Initialize(Unit* owner)
     _lastLaunchMs = 0;
     _targetVelocityX = _targetVelocityY = _targetVelocityZ = 0.0f;
     _predictedRepathDist = 0.0f;
+    _stopCorrectionDone = false;
+    _settleFacingDone = false;
     // Pets and guardians of a player are throttled too: the stock rule re-launches on ANY leader movement, and each relaunch used
     // to arrive as a stop packet plus new spline on a player-owned pet (Karrz, Ironforge 2026-10-26: a bot hunter's wolf). Pet
     // splines now merge freely on the client (official capture shows ~70% mid-flight replacement), but the throttle still keeps
@@ -346,14 +343,14 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
     if (!owner->movespline->Finalized())
         _petRestMs = GameTime::GetGameTimeMS();
 
-    // Vanilla stop correction: when the leader stops, the capture shows a corrective spline arriving a
-    // median of ~374 ms later that truncates the in-flight led spline mid-flight (~68% covered) - the pet
-    // does not ride it all the way out. The never-interrupt rule is what fixes the mid-run churn, but
-    // without this exception the pet rides every remaining yard of the final led spline and overshoots
-    // well past vanilla. Fire exactly one re-aim per stop episode; with the leader stationary the velocity
-    // estimate yields no prediction, so the re-aim targets the true unled slot and reads as the swing-back
-    // reversal wherever the pet has overshot. One-shot even without the latch: the correction launch is
-    // unpredicted, zeroing _predictedRepathDist, so the trigger cannot re-arm until the leader moves again.
+    // Stop correction: when the leader stops, re-aim once at the true slot instead of letting the pet
+    // ride the in-flight led spline all the way out. Vanilla instead rides it out, pauses at the overshoot
+    // point, and only then heels; the direct heel was compared against that in-game and deliberately kept
+    // for feeling better - the pet simply walks up beside its owner. The never-interrupt rule still holds
+    // while the leader moves (that is what fixes the mid-run churn); the stop is the one exception. With
+    // the leader stationary the velocity estimate yields no prediction, so the re-aim naturally targets
+    // the unled slot. One-shot even without the latch: the correction launch is unpredicted, zeroing
+    // _predictedRepathDist, so the trigger cannot re-arm until the leader moves again.
     bool const stopCorrection = IsExactFormationFollower(owner, target) && !target->isMoving() &&
         !_stopCorrectionDone && _predictedRepathDist > 0.0f &&
         owner->HasUnitState(UNIT_STATE_FOLLOW_MOVE) && !owner->movespline->Finalized() &&
@@ -372,20 +369,12 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
         targetShifted = turn > 0.15f;
     }
 
-    // Dwell gate: the settle clock starts at the LATER of the leader stopping and the pet reaching its
-    // final waypoint - the pet is still riding out its spline when the leader stops, and the live pause
-    // is visible AT the overshoot point. Return without consuming the shift so the launch fires as soon
-    // as the dwell elapses.
-    uint32 const dwellStart = std::max(_targetLastMoveMs, _petRestMs);
-    bool const dwellElapsed = GameTime::GetGameTimeMS() - dwellStart >= FORMATION_SETTLE_DWELL_MS;
-    if (targetShifted && !stopCorrection && IsExactFormationFollower(owner, target) && !target->isMoving() && !dwellElapsed)
-        return true;
-
-    // A fully stopped leader produces no shift, so shift-triggered launches can never drive the vanilla
-    // return-to-heel: once the dwell elapses, a stationary formation pet that is out of position must
-    // trigger on its own. PositionOkay inside the launch path does the actual out-of-position test.
+    // A fully stopped leader produces no shift, so shift-triggered launches can never reposition a
+    // formation pet that is out of position while the leader stands still - follow began off-slot, a
+    // pathing fallback left it short, anything. Trigger on its own; PositionOkay inside the launch
+    // path does the actual out-of-position test, and the repath throttle owns the cadence.
     bool const stationaryHeel = !targetShifted && IsExactFormationFollower(owner, target) && !target->isMoving() &&
-        _lastTargetPosition && dwellElapsed;
+        _lastTargetPosition;
 
     if (targetShifted || stationaryHeel || stopCorrection)
     {
@@ -471,10 +460,11 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
                 float const targetSpeed = std::sqrt(velocityX * velocityX + velocityY * velocityY + velocityZ * velocityZ);
                 if (targetSpeed > 0.1f)
                 {
-                    // Formation pets aim at the officially measured lead (~7 y ahead of the leader): the
-                    // overshoot when the leader stops is genuine live behavior, confirmed both in the
-                    // capture geometry and in-game. The repath hold is decoupled and short (~0.45 s, inside
-                    // the official 300-850 ms band) so replacements always land mid-flight.
+                    // Formation pets aim at the officially measured lead (~7 y ahead of the leader, capture
+                    // median +6.37 y). The lead is the formation-keeping mechanism, not an overshoot device:
+                    // the flank slot retreats as the leader moves, and only aiming ahead of it keeps the pet
+                    // abreast instead of perpetually trailing. The repath hold is decoupled and short
+                    // (~0.45 s, inside the official 300-850 ms band) so replacements always land mid-flight.
                     float const predictDist = formationPet ? 7.0f : FOLLOW_BOT_PREDICT_DISTANCE;
                     float const maxSeconds = formationPet ? 1.2f : FOLLOW_BOT_PREDICT_MAX_SECONDS;
                     float const aheadSeconds = std::clamp(predictDist / targetSpeed,
