@@ -161,6 +161,11 @@ static constexpr float FORMATION_REST_DIST_MULT = 2.0f / 3.0f;
 // stutter-steps: move again inside the window and no reposition ever triggers.
 static constexpr uint32 FORMATION_SETTLE_DWELL_MS = 1000;
 
+// Delay after the leader stops before the truncation correction fires: the capture shows the corrective
+// reversal arriving a median of ~374 ms after the last forward spline. The wait also filters stutter-steps:
+// a leader who moves again inside the window never triggers the correction at all.
+static constexpr uint32 FORMATION_STOP_CORRECTION_MS = 300;
+
 // The follow range passed to GetNearPoint for a formation pet: scales the whole settle distance
 // (combat reaches + follow range) down, not just the range component.
 static float FormationSlotRange(Unit const* owner, Unit const* target, float range)
@@ -333,10 +338,28 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
     }
 
     if (target->isMoving())
+    {
         _targetLastMoveMs = GameTime::GetGameTimeMS();
+        _stopCorrectionDone = false;
+    }
     // The pet's own rest clock: reset continuously while a spline is in flight, freezes when it finalizes.
     if (!owner->movespline->Finalized())
         _petRestMs = GameTime::GetGameTimeMS();
+
+    // Vanilla stop correction: when the leader stops, the capture shows a corrective spline arriving a
+    // median of ~374 ms later that truncates the in-flight led spline mid-flight (~68% covered) - the pet
+    // does not ride it all the way out. The never-interrupt rule is what fixes the mid-run churn, but
+    // without this exception the pet rides every remaining yard of the final led spline and overshoots
+    // well past vanilla. Fire exactly one re-aim per stop episode; with the leader stationary the velocity
+    // estimate yields no prediction, so the re-aim targets the true unled slot and reads as the swing-back
+    // reversal wherever the pet has overshot. One-shot even without the latch: the correction launch is
+    // unpredicted, zeroing _predictedRepathDist, so the trigger cannot re-arm until the leader moves again.
+    bool const stopCorrection = IsExactFormationFollower(owner, target) && !target->isMoving() &&
+        !_stopCorrectionDone && _predictedRepathDist > 0.0f &&
+        owner->HasUnitState(UNIT_STATE_FOLLOW_MOVE) && !owner->movespline->Finalized() &&
+        GameTime::GetGameTimeMS() - _targetLastMoveMs >= FORMATION_STOP_CORRECTION_MS;
+    if (stopCorrection)
+        _stopCorrectionDone = true;
 
     bool targetShifted = !_lastTargetPosition || _lastTargetPosition->GetExactDistSq(target->GetPosition()) > 0.0f;
     if (!targetShifted && _lastTargetPosition && IsExactFormationFollower(owner, target))
@@ -355,7 +378,7 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
     // as the dwell elapses.
     uint32 const dwellStart = std::max(_targetLastMoveMs, _petRestMs);
     bool const dwellElapsed = GameTime::GetGameTimeMS() - dwellStart >= FORMATION_SETTLE_DWELL_MS;
-    if (targetShifted && IsExactFormationFollower(owner, target) && !target->isMoving() && !dwellElapsed)
+    if (targetShifted && !stopCorrection && IsExactFormationFollower(owner, target) && !target->isMoving() && !dwellElapsed)
         return true;
 
     // A fully stopped leader produces no shift, so shift-triggered launches can never drive the vanilla
@@ -364,7 +387,7 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
     bool const stationaryHeel = !targetShifted && IsExactFormationFollower(owner, target) && !target->isMoving() &&
         _lastTargetPosition && dwellElapsed;
 
-    if (targetShifted || stationaryHeel)
+    if (targetShifted || stationaryHeel || stopCorrection)
     {
         if (targetShifted)
             _lastTargetPosition = target->GetPosition();
