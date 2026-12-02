@@ -438,7 +438,16 @@ struct IntentVisitor
     Result operator()(GuildBankWithdrawMoneyIntent const& i) { return api.guild_bank_withdraw_money(i.banker, i.amount); }
     Result operator()(GuildBankDepositItemIntent const& i)   { return api.guild_bank_deposit_item(i.banker, i.tab, i.bank_slot, i.player_bag, i.player_slot, i.count); }
     Result operator()(GuildBankWithdrawItemIntent const& i)  { return api.guild_bank_withdraw_item(i.banker, i.tab, i.bank_slot, i.player_bag, i.player_slot, i.count); }
-    Result operator()(ShareQuestIntent const& i)             { return api.share_quest_with_party(i.quest_id); }
+    Result operator()(ShareQuestIntent const& i)
+    {
+        Result r = api.share_quest_with_party(i.quest_id);
+        // Announce a share somebody actually received: an unexplained quest popup out of nowhere reads as a
+        // bug (2026-11-30: "empty quest dialog popping up on login"). Silent when nobody got it — e.g. the
+        // owner still has another bot's share of the same quest pending, where a "sharing it" line would lie.
+        if (r == Result::Ok && api.share_quest_last_receivers() > 0)
+            api.party_chat("I've got \"" + CompanionQuest::QuestLabel(i.quest_id) + "\" you don't - sharing it with you.");
+        return r;
+    }
     // PetSetReactState / PetSetCommandState / RenamePet / PetToggleAutocast
     // bundled into HunterPetIntent.
     Result operator()(SummonAcceptIntent const&)       { return api.accept_summon(); }

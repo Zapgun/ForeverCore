@@ -1161,7 +1161,11 @@ Playerbot.Behavior.InvitePassingBots = 1
 #                     its group shares with it, and when its owner takes a quest from an NPC beside it, it walks up to the
 #                     same NPC and takes the quest too. Off: shared quests are not auto-accepted, no follow-the-owner accept.
 #   QuestShare        a companion shares its own open quests with the party once (3 at most per pass, 90 s apart), only
-#                     ones its owner does not have and could take. Off: no auto-share.
+#                     ones its owner does not have and could take. The bot says what it is sharing in party chat when it
+#                     does. Off: no auto-share.
+#   QuestShareLoginDelaySec  seconds a real player in the group must be online before any quest share is offered (default
+#                     120). The first-login instant is the worst moment for a popup — the client is still loading in — and
+#                     nobody spams the share button the moment a friend comes online. 0 = share as soon as before.
 #   QuestTurnIn       a companion with a completed quest turns it in at the NPC its owner is standing at (reward picked by
 #                     the class item scorer). Off: only the owner's "turn in" order hands a quest in.
 #   QuestLoot         a companion clicks quest chests / props / nodes its own open quest objectives need while they lie

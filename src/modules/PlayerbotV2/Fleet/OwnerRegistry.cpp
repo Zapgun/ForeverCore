@@ -3,6 +3,7 @@
 #include "BotAccountMgr.h"
 #include "CharacterCache.h"
 #include "DatabaseEnv.h"
+#include "GameTime.h"
 #include "ObjectGuid.h"
 #include "Services.h"
 #include "Log.h"
@@ -99,6 +100,7 @@ void OwnerRegistry::NoteOwnerCharacterOnline(uint32 account_id, uint64 player_gu
 {
     std::unique_lock lk(mtx_);
     online_owner_character_[account_id] = player_guid;
+    player_login_ms_[player_guid] = GameTime::GetGameTimeMS();
 }
 
 void OwnerRegistry::NoteOwnerCharacterOffline(uint32 account_id, uint64 player_guid)
@@ -107,6 +109,14 @@ void OwnerRegistry::NoteOwnerCharacterOffline(uint32 account_id, uint64 player_g
     auto it = online_owner_character_.find(account_id);
     if (it != online_owner_character_.end() && it->second == player_guid)
         online_owner_character_.erase(it);
+    player_login_ms_.erase(player_guid);
+}
+
+uint32 OwnerRegistry::PlayerLoginMs(uint64 player_guid) const
+{
+    std::shared_lock lk(mtx_);
+    auto it = player_login_ms_.find(player_guid);
+    return it != player_login_ms_.end() ? it->second : 0;
 }
 
 void OwnerRegistry::SetTankMark(uint64 group_low, uint64 tank_low, uint8 marker)

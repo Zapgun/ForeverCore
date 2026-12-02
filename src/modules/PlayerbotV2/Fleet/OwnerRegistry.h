@@ -228,6 +228,11 @@ public:
     void NoteOwnerCharacterOnline(uint32 account_id, uint64 player_guid);
     void NoteOwnerCharacterOffline(uint32 account_id, uint64 player_guid);
 
+    // The millisecond clock time (GameTime::GetGameTimeMS) when a real player's character logged in, keyed by
+    // character guid-low. Stamped in NoteOwnerCharacterOnline, erased in NoteOwnerCharacterOffline; 0 when unknown.
+    // Lets companions hold back login-instant noise (quest shares) until the player's client has settled.
+    uint32 PlayerLoginMs(uint64 player_guid) const;
+
     // The bot's owning character: the bound one, or for an account-wide binding the character currently online on
     // that account. 0 when unowned or nobody on the owning account is online.
     uint64 OwnerCharacter(BotId bot) const;
@@ -261,6 +266,7 @@ private:
     std::unordered_map<uint64, RtiOrder>     rti_orders_;
     std::unordered_map<BotId, OwnerBinding>  owners_;
     std::unordered_map<uint32, uint64>       online_owner_character_;
+    std::unordered_map<uint64, uint32>       player_login_ms_;
     std::unordered_set<BotId>                starter_pet_granted_;
     std::unordered_set<BotId>                gear_varied_;
     std::unordered_set<BotId>                gear_varied_raid_;

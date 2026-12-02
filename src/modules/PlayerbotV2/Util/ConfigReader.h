@@ -558,6 +558,9 @@ public:
     GatheringConfig const& gathering() const { return gathering_; }
     bool behavior_quest_accept()        const { return bhv_quest_accept_; }
     bool behavior_quest_share()         const { return bhv_quest_share_; }
+    // Seconds a real player in the group must be online before bots offer quest shares to the party — the login
+    // instant is for settling in, and a popup mid-loading once rendered empty (Playerbot.Behavior.QuestShareLoginDelaySec).
+    uint32 behavior_quest_share_login_delay_sec() const { return bhv_quest_share_login_delay_sec_; }
     bool behavior_quest_turn_in()       const { return bhv_quest_turn_in_; }
     bool behavior_quest_loot()          const { return bhv_quest_loot_; }
 
@@ -817,6 +820,7 @@ private:
     GatheringConfig gathering_;
     bool   bhv_quest_accept_         = true;
     bool   bhv_quest_share_          = true;
+    uint32 bhv_quest_share_login_delay_sec_ = 120;
     bool   bhv_quest_turn_in_        = true;
     bool   bhv_quest_loot_           = true;
 };

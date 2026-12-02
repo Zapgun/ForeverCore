@@ -9,6 +9,7 @@
 #include "Bot/BotIntentEmitter.h"
 #include "Bot/BotTextMgr.h"
 #include "Bot/Quest/CompanionQuest.h"   // CompanionQuest::QuestLabel ([quest] log lines)
+#include "Fleet/OwnerRegistry.h"        // PlayerLoginMs (quest-share settle window)
 #include "Group/GroupSnapshot.h"
 #include "Bot/Formation.h"
 #include "Bot/Dungeon/DungeonScript.h"
@@ -278,7 +279,27 @@ void DispatchInGroup(BotAI& ai,
         Services::Config().behavior_quest_share())
     {
         auto const now_share_ms = snapshot.published_at_ms();
-        if (snapshot.is_companion_with_owner())
+        // Settle window: no shares while a real player in the group has been online for less than
+        // Playerbot.Behavior.QuestShareLoginDelaySec. The first-login instant is the worst moment for a popup —
+        // the client is still loading in (one such share rendered as an empty quest dialog, 2026-11-30) — and
+        // nobody spams the share button the moment a friend comes online. The share pass retries every 90 s, so
+        // the quest is simply offered a little later. Unsigned subtraction is wrap-safe for the 49-day ms clock;
+        // a member with no recorded login (should not happen for anyone online) counts as settled.
+        uint32 const settle_ms = Services::Config().behavior_quest_share_login_delay_sec() * 1000u;
+        bool settling = false;
+        if (settle_ms != 0)
+            if (auto const* mems = group.members())
+                for (auto const& m : *mems)
+                {
+                    if (m.is_bot || !m.online) continue;
+                    uint32 const login_ms = Services::Owners().PlayerLoginMs(m.guid.GetCounter());
+                    if (login_ms != 0 && (now_share_ms - login_ms) < settle_ms)
+                    {
+                        settling = true;
+                        break;
+                    }
+                }
+        if (!settling && snapshot.is_companion_with_owner())
         {
             if (!ai.action_recently_tried(BotAI::ActionKind::CompanionQuestShare, 0, now_share_ms))
                 for (uint32 const qid : snapshot.raw().companion_quest.share)
@@ -292,7 +313,7 @@ void DispatchInGroup(BotAI& ai,
                     break;
                 }
         }
-        else
+        else if (!settling)
         {
             // A quest is only offered when a real player in the group is not far above it (a level 60 got a level 20 quest
             // from a leveling world bot, WSG test 2026-10-08); 4 = the default Quests.LowLevelHideDiff.

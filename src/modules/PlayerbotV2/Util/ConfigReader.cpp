@@ -450,6 +450,7 @@ void ConfigReader::apply_from_loaded_config()
     }
     bhv_quest_accept_         = c.GetBoolDefault("Playerbot.Behavior.QuestAccept", true, true);
     bhv_quest_share_          = c.GetBoolDefault("Playerbot.Behavior.QuestShare", true, true);
+    bhv_quest_share_login_delay_sec_ = uint32(std::clamp<int32>(c.GetIntDefault("Playerbot.Behavior.QuestShareLoginDelaySec", 120, true), 0, 3600));
     bhv_quest_turn_in_        = c.GetBoolDefault("Playerbot.Behavior.QuestTurnIn", true, true);
     bhv_quest_loot_           = c.GetBoolDefault("Playerbot.Behavior.QuestLoot", true, true);
 

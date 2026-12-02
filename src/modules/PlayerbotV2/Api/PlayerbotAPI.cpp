@@ -11461,6 +11461,7 @@ Result API::guild_bank_deposit_item(ObjectGuid banker, uint8 tab, uint8 bank_slo
 // (sender died / quest abandoned) still works.
 Result API::share_quest_with_party(uint32 quest_id)
 {
+    last_share_receivers_ = 0;
     if (!p_) return Result::Other;
     Quest const* quest = sObjectMgr->GetQuestTemplate(quest_id);
     if (!quest) return Result::NotKnown;
@@ -11501,6 +11502,7 @@ Result API::share_quest_with_party(uint32 quest_id)
         // works if the sender disconnects mid-decision.
         receiver->SetQuestSharingInfo(p_->GetGUID(), quest_id);
         receiver->PlayerTalkClass->SendQuestGiverQuestDetails(quest, p_->GetGUID(), true, false);
+        ++last_share_receivers_;
     }
     return Result::Ok;
 }

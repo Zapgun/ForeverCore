@@ -1061,6 +1061,10 @@ public:
     // how many receivers actually accepted — the per-recipient outcome
     // is reported by the live SendPushToPartyResponse path.
     Result share_quest_with_party(uint32 quest_id);
+    // How many group members the last share_quest_with_party actually popped the share dialog for
+    // (0 = nobody got it: all pending / ineligible / dead / already on the quest). Lets the executor
+    // stay quiet instead of announcing a share nobody saw.
+    uint32 share_quest_last_receivers() const { return last_share_receivers_; }
 
     // ---- Trainer -----------------------------------------------------
     // Buy/learn a single spell from a class or profession trainer NPC.
@@ -1203,6 +1207,7 @@ private:
     uint32  last_instance_full_map_ = 0;   // see last_instance_full_map()
     QuestRefusal last_quest_refusal_ = QuestRefusal::None;   // see last_quest_refusal()
     uint32  last_quest_refusal_quest_ = 0;
+    uint32  last_share_receivers_ = 0;   // see share_quest_last_receivers()
 };
 
 } // namespace Playerbot
