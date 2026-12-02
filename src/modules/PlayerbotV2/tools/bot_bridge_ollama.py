@@ -182,6 +182,10 @@ SWEARS = [r"\bfuck\w*", r"\bshit\w*", r"\bbitch\w*", r"\bbastard\w*", r"\bdamn\w
 GIVEAWAY_RE = re.compile("|".join(GIVEAWAY), re.I | re.U)
 NEVER_RE = re.compile("|".join(NEVER), re.I | re.U)
 SWEARS_RE = re.compile("|".join(SWEARS), re.I | re.U)
+RP_PLAYER = [r"\bmobs?\b", r"\b(?:re)?spawn\w*\b", r"\bgrind(?:ing|s)?\b", r"\bxp\b", r"\baggro\w*\b",
+             r"\bdrop rate\b", r"\bloot drops?\b", r"\bcooldowns?\b", r"\bprocs?\b", r"\bdps\b", r"\blevel(?:ing)?\s+\d+\b",
+             r"\blevel(?:ing|ed)?\s+up\b", r"\bleveling\b", r"\bservers?\b", r"\baddons?\b", r"\bquest log\b"]
+RP_PLAYER_RE = re.compile("|".join(RP_PLAYER), re.I | re.U)
 
 
 def check_line(say, swearing):
@@ -771,7 +775,8 @@ def remember_moment(minds, bot, player, event, now):
 
 def static_rp_rules():
     return ("You are a person of Azeroth speaking aloud in /say. This world is your life, not a game: never mention being a player, "
-            "game mechanics, real life, programs or prompts.\n"
+            "game mechanics, real life, programs or prompts. Never use player jargon such as mob, spawn, respawn, grind, "
+            "leveling, XP, aggro, drop rate, cooldown, server or addon.\n"
             "Spoken style: one short line, usually under 15 words, with normal capitalization and natural punctuation. No modern "
             "slang, no player shorthand, no emojis, no quotation marks, no actions in asterisks, no name prefix.\n"
             "Use your character voice lightly: culture and calling shape what you notice, but do not use an exaggerated accent, "
@@ -1394,6 +1399,9 @@ def answer_talk(event, api, minds, opts):
     say, why = check_line(say, swearing)
     if why:
         log("talk line of %s %s" % (bot, why))
+    if in_character and say and RP_PLAYER_RE.search(say):
+        log("talk line of %s broke character (player jargon), not said: %s" % (bot, say))
+        return
     if russian and say and not mostly_cyrillic(say):
         log("talk line of %s not in Russian, not said: %s" % (bot, say))
         return
